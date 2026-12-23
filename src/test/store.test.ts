@@ -9,6 +9,8 @@ function record(partial: Partial<DownloadRecord>): DownloadRecord {
     kind: "http",
     url: "https://example.com/a.zip",
     mediaFormat: null,
+    mediaAudio: null,
+    mediaSubtitles: null,
     infoHash: null,
     finalUrl: null,
     fileName: "a.zip",

@@ -103,6 +103,12 @@ pub struct Settings {
     pub retry_max_delay_secs: u64,
     pub resume_on_startup: bool,
 
+    // Video sites
+    /// The quality chosen last: `best`, a height such as `1080`, `audio` or `mp3`.
+    pub preferred_quality: String,
+    /// The subtitle language chosen last (a code such as `en`), or empty for none.
+    pub preferred_subtitles: String,
+
     // Network
     pub proxy: ProxySettings,
     /// Global limit in bytes/s. 0 = unlimited.
@@ -148,6 +154,8 @@ impl Default for Settings {
             max_retries: 5,
             retry_max_delay_secs: 60,
             resume_on_startup: true,
+            preferred_quality: "best".into(),
+            preferred_subtitles: String::new(),
             proxy: ProxySettings::default(),
             global_speed_limit: 0,
             scheduled_limit: ScheduledLimit::default(),

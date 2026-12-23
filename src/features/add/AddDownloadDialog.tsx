@@ -4,15 +4,18 @@ import { AlertTriangle, CheckCircle2, ChevronDown, CircleHelp, FolderOpen, Link2
 
 import { Button, Kbd } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/feedback";
-import { Field, Input, Segmented, Select, Textarea } from "@/components/ui/inputs";
+import { Field, Input, Segmented, Select, Switch, Textarea } from "@/components/ui/inputs";
 import { Dialog, Tooltip } from "@/components/ui/overlay";
 import { api, pickFolder, toError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { CATEGORIES, FileIcon, categoryMeta } from "@/lib/fileTypes";
 import { formatBytes, formatSpeed, hostOf, parseRate } from "@/lib/format";
+import { PLAYLIST_QUALITIES, folderName, formatFor, preferredSubtitles, preferredVariant, qualityOf } from "@/lib/media";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { AddCheck, AddRequest, Category, Priority, ProbeInfo, ResolvedMedia, StartMode, ToolSetup } from "@/types/engine";
+
+import { PlaylistPicker } from "./PlaylistPicker";
 
 type Probe = { state: "idle" } | { state: "loading" } | { state: "ok"; info: ProbeInfo } | { state: "error"; message: string };
 type Media = { state: "idle" } | { state: "loading" } | { state: "none" } | { state: "ok"; media: ResolvedMedia } | { state: "error"; message: string };
@@ -77,6 +80,11 @@ export function AddDownloadDialog() {
   const [media, setMedia] = useState<Media>({ state: "idle" });
   const [variant, setVariant] = useState(0);
   const mediaSeq = useRef(0);
+  const [subtitles, setSubtitles] = useState("");
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [quality, setQuality] = useState("best");
+  const [ownFolder, setOwnFolder] = useState(true);
+  const [numbered, setNumbered] = useState(false);
   // yt-dlp/ffmpeg being fetched on first use, shown instead of "Checking server".
   const [setup, setSetup] = useState<ToolSetup | null>(null);
 
@@ -85,11 +93,14 @@ export function AddDownloadDialog() {
   const batch = urls.length > 1;
   const resolved = media.state === "ok" ? media.media : null;
   const chosen = resolved?.variants[variant] ?? resolved?.variants[0] ?? null;
+  const playlist = resolved?.playlist ?? null;
   const target = chosen?.url ?? single;
   const targetReferrer = resolved ? resolved.pageUrl : referrer;
 
   // Torrents verify every piece themselves, and a video merged on this PC has no published checksum.
   const verifiedByEngine = Boolean(chosen?.format) || /^magnet:|\.torrent(\?|$)/i.test(single ?? "");
+
+  const have = useMemo(() => new Set(playlist ? Object.values(useStore.getState().downloads).map((r) => r.url) : []), [playlist]);
 
   // Reset when opened.
   useEffect(() => {
@@ -107,6 +118,8 @@ export function AddDownloadDialog() {
     setAdvanced(false);
     setChecksum("");
     setLimit("");
+    setNumbered(false);
+    setOwnFolder(true);
     setBusy(false);
     setReferrer(prefill?.referrer ?? null);
     const initial = prefill?.urls?.join("\n") ?? prefill?.url ?? "";
@@ -137,8 +150,16 @@ export function AddDownloadDialog() {
         const m = await api.resolveMedia(single);
         if (seq !== mediaSeq.current) return;
         if (m) {
+          const { settings: prefs, downloads } = useStore.getState();
+          const index = preferredVariant(m, prefs?.preferredQuality);
           setMedia({ state: "ok", media: m });
-          setFileName((n) => (nameEdited.current && n ? n : m.variants[0].fileName));
+          setVariant(index);
+          setSubtitles(preferredSubtitles(m, prefs?.preferredSubtitles));
+          if (m.playlist) {
+            const have = new Set(Object.values(downloads).map((r) => r.url));
+            setPicked(new Set(m.playlist.entries.filter((e) => !have.has(e.url)).map((e) => e.url)));
+            setQuality(PLAYLIST_QUALITIES.some((q) => q.value === prefs?.preferredQuality) ? prefs!.preferredQuality : "best");
+          } else setFileName((n) => (nameEdited.current && n ? n : m.variants[index].fileName));
         } else {
           setMedia({ state: "none" });
         }
@@ -180,6 +201,10 @@ export function AddDownloadDialog() {
       return;
     }
     const seq = ++probeSeq.current;
+    if (media.state === "ok" && media.media.playlist) {
+      setProbe({ state: "idle" });
+      return;
+    }
     if (media.state === "ok" && chosen?.format) {
       // yt-dlp downloads this one; the page itself isn't the file, so describe the chosen stream.
       const audio = chosen.mime.startsWith("audio/");
@@ -240,6 +265,8 @@ export function AddDownloadDialog() {
     checksum: single && !verifiedByEngine ? checksum.trim() || null : null,
     referrer: single ? targetReferrer : referrer,
     mediaFormat: single ? (chosen?.format ?? null) : null,
+    mediaAudio: single ? (chosen?.audioFormat ?? null) : null,
+    mediaSubtitles: single && chosen?.format && !chosen.mime.startsWith("audio/") ? subtitles || null : null,
     ...extra,
   });
 
@@ -255,6 +282,7 @@ export function AddDownloadDialog() {
       setBusy(true);
       try {
         await api.add(buildRequest(target, overrides));
+        if (resolved && chosen?.format) remember(qualityOf(resolved, variant), subtitles);
         finish(1);
       } catch (e) {
         toast.error("Couldn't add the download", toError(e).message);
@@ -266,6 +294,60 @@ export function AddDownloadDialog() {
     [target, targetReferrer, single, fileName, destDir, category, priority, connections, when, scheduleAt, checksum, limit, referrer, effectiveCategory, chosen],
   );
 
+  /** Offer the same choice for the next video. */
+  const remember = (preferredQuality: string, preferredSubtitles: string) => {
+    const { settings: s, setSettings } = useStore.getState();
+    if (!s || (s.preferredQuality === preferredQuality && s.preferredSubtitles === preferredSubtitles)) return;
+    api.updateSettings({ ...s, preferredQuality, preferredSubtitles }).then(setSettings).catch(() => {});
+  };
+
+  const addPlaylist = async () => {
+    if (!playlist || !picked.size) return;
+    setBusy(true);
+    const { mediaFormat, mediaAudio, ext } = formatFor(quality);
+    const digits = String(playlist.entries.length).length;
+    let added = 0;
+    let problem = "";
+    try {
+      let dir = destDir.trim() || null;
+      if (ownFolder) {
+        const base = dir ?? (await api.checkAdd(playlist.entries[0].url, `video.${ext}`, null, category === "auto" ? null : category)).destDir;
+        dir = `${base.replace(/[\\/]+$/, "")}\\${folderName(resolved!.title)}`;
+      }
+      for (const [i, e] of playlist.entries.entries()) {
+        if (!picked.has(e.url)) continue;
+        const number = numbered ? `${String(i + 1).padStart(digits, "0")} - ` : "";
+        try {
+          await api.add({
+            url: e.url,
+            fileName: `${number}${e.title}.${ext}`,
+            destDir: dir,
+            category: category === "auto" ? null : category,
+            priority,
+            // A whole playlist at once would flood the site; the queue takes them a few at a time.
+            start: when === "schedule" ? startMode() : { mode: "queue" },
+            connections,
+            speedLimit: limit.trim() ? parseRate(limit) || null : null,
+            mediaFormat,
+            mediaAudio,
+            mediaSubtitles: null,
+          });
+          added++;
+        } catch (err) {
+          problem ||= `${e.title}: ${toError(err).message}`;
+        }
+      }
+    } catch (err) {
+      problem = toError(err).message;
+    }
+    setBusy(false);
+    if (problem) toast.error(`Couldn't add ${picked.size - added} of ${picked.size} videos`, problem);
+    if (!added) return;
+    remember(quality, settings?.preferredSubtitles ?? "");
+    toast.success(`Added ${added} video${added === 1 ? "" : "s"} to the queue`, resolved?.title);
+    close(true);
+  };
+
   const submit = async () => {
     if (busy || urls.length === 0) return;
     if (when === "schedule" && Number.isNaN(new Date(scheduleAt).getTime())) {
@@ -276,6 +358,7 @@ export function AddDownloadDialog() {
       toast.error("Speed limit not understood", "Use values like 500 KB or 2 MB.");
       return;
     }
+    if (playlist) return addPlaylist();
     if (batch) {
       setBusy(true);
       let added = 0;
@@ -284,13 +367,18 @@ export function AddDownloadDialog() {
         try {
           // Pages such as X posts become their best video file.
           const m = await api.resolveMedia(link);
-          const url = m ? m.variants[0].url : link;
+          if (m?.playlist) {
+            toast.info("Add playlists one at a time", `“${m.title}” has ${m.playlist.entries.length} videos to choose from.`);
+            continue;
+          }
+          const v = m?.variants[preferredVariant(m, settings?.preferredQuality)];
+          const url = v?.url ?? link;
           const check = await api.checkAdd(url, null, destDir || null, category === "auto" ? null : category);
           if (check.duplicateOf) {
             skipped++;
             continue;
           }
-          await api.add(buildRequest(url, m ? { fileName: m.variants[0].fileName, referrer: m.pageUrl, mediaFormat: m.variants[0].format } : {}));
+          await api.add(buildRequest(url, m && v ? { fileName: v.fileName, referrer: m.pageUrl, mediaFormat: v.format, mediaAudio: v.audioFormat } : {}));
           added++;
         } catch (e) {
           toast.error(`Couldn't add ${nameFromUrl(link)}`, toError(e).message);
@@ -367,9 +455,9 @@ export function AddDownloadDialog() {
             <Button variant="ghost" onClick={() => close()}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={submit} disabled={busy || urls.length === 0} data-testid="add-submit">
+            <Button variant="primary" onClick={submit} disabled={busy || urls.length === 0 || (playlist != null && picked.size === 0)} data-testid="add-submit">
               {busy && <Spinner size={14} className="text-on-accent" />}
-              {when === "now" ? "Download" : when === "queue" ? "Add to queue" : "Schedule"}
+              {when === "schedule" ? "Schedule" : playlist ? `Download ${picked.size}` : when === "now" ? "Download" : "Add to queue"}
             </Button>
           </>
         ) : null
@@ -451,9 +539,17 @@ export function AddDownloadDialog() {
                       </div>
                     ) : (
                       <>
-                        <p className="truncate text-[13.5px] font-semibold">{fileName || nameFromUrl(single)}</p>
+                        <p className="truncate text-[13.5px] font-semibold">{playlist ? resolved!.title : fileName || nameFromUrl(single)}</p>
                         <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted">
-                          <span>{info?.host ?? hostOf(single)}</span>
+                          <span>{info?.host ?? resolved?.source ?? hostOf(single)}</span>
+                          {playlist && (
+                            <>
+                              <span className="text-subtle">·</span>
+                              <span className="tabular">
+                                {playlist.truncated ? `First ${playlist.entries.length}` : playlist.entries.length} video{playlist.entries.length === 1 ? "" : "s"}
+                              </span>
+                            </>
+                          )}
                           {info && (
                             <>
                               <span className="text-subtle">·</span>
@@ -482,11 +578,28 @@ export function AddDownloadDialog() {
                     {resumeBadge}
                   </div>
                 </div>
-                {resolved && (
+                {playlist && (
+                  <div className="mt-3 grid gap-3 border-t border-line pt-3">
+                    <PlaylistPicker entries={playlist.entries} have={have} picked={picked} onChange={setPicked} />
+                    <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
+                      <label className="flex items-center gap-2 text-[12px] font-semibold text-muted">
+                        Quality
+                        <Select ariaLabel="Playlist quality" value={quality} onValueChange={setQuality} className="h-8.5 w-44" options={PLAYLIST_QUALITIES} />
+                      </label>
+                      <span className="flex items-center gap-2 text-[12px] font-semibold text-muted">
+                        <Switch label="Put them in their own folder" checked={ownFolder} onCheckedChange={setOwnFolder} /> Own folder
+                      </span>
+                      <span className="flex items-center gap-2 text-[12px] font-semibold text-muted">
+                        <Switch label="Number the files" checked={numbered} onCheckedChange={setNumbered} /> Number files
+                      </span>
+                    </div>
+                  </div>
+                )}
+                {resolved && !playlist && (
                   <div className="mt-3 border-t border-line pt-3">
                     <p className="flex items-center gap-2 text-[12px] font-semibold">
                       <span className="rounded-md bg-[color-mix(in_oklab,var(--accent)_14%,transparent)] px-1.5 py-0.5 text-[11px] text-accent">
-                        Video from {resolved.source}
+                        {chosen?.mime.startsWith("audio/") ? "Audio" : "Video"} from {resolved.source}
                       </span>
                       {resolved.author && <span className="text-muted">@{resolved.author}</span>}
                     </p>
@@ -504,6 +617,18 @@ export function AddDownloadDialog() {
                         }))}
                       />
                     </div>
+                    {resolved.subtitles.length > 0 && !chosen?.mime.startsWith("audio/") && (
+                      <div className="mt-2.5 flex items-center gap-3">
+                        <span className="text-[12px] font-semibold text-muted">Subtitles</span>
+                        <Select
+                          ariaLabel="Subtitles"
+                          value={subtitles || "none"}
+                          onValueChange={(v) => setSubtitles(v === "none" ? "" : v)}
+                          className="h-8.5 w-64"
+                          options={[{ value: "none", label: "None" }, ...resolved.subtitles.map((t) => ({ value: t.id, label: t.auto ? `${t.name} (automatic)` : t.name }))]}
+                        />
+                      </div>
+                    )}
                   </div>
                 )}
                 {!resolved && info?.mime?.toLowerCase().startsWith("text/html") && (
@@ -544,7 +669,7 @@ export function AddDownloadDialog() {
 
             {urls.length > 0 && (
               <div className="grid grid-cols-2 gap-3.5">
-                {single && (
+                {single && !playlist && (
                   <Field label="File name" className="col-span-2">
                     <Input
                       value={fileName}

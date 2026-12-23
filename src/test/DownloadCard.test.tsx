@@ -11,6 +11,8 @@ const base: DownloadRecord = {
   kind: "http",
   url: "https://cdn.example.com/big.iso",
   mediaFormat: null,
+  mediaAudio: null,
+  mediaSubtitles: null,
   infoHash: null,
   finalUrl: null,
   fileName: "big.iso",

@@ -189,7 +189,14 @@ async fn process(req: BridgeRequest, app: &AppHandle, state: &BridgeState) -> Br
             if let Err(e) = valid {
                 return BridgeResponse::error(e.message);
             }
-            if engine.settings().show_add_dialog_for_browser {
+            let settings = engine.settings();
+            let mut media = None;
+            if !settings.show_add_dialog_for_browser {
+                media = Some(engine.resolve_media(&url).await);
+            }
+            // Which videos of a playlist to download is always the user's choice.
+            let playlist = matches!(&media, Some(Ok(Some(m))) if m.playlist.is_some());
+            if settings.show_add_dialog_for_browser || playlist {
                 let id = format!("{:016x}", rand::random::<u64>());
                 let decision = state.review(BrowserAdd { id: id.clone(), url, referrer, filename, page_title });
                 crate::show_main_window(app);
@@ -205,10 +212,20 @@ async fn process(req: BridgeRequest, app: &AppHandle, state: &BridgeState) -> Br
             } else {
                 // A page with a media resolver (an X post, a video site…) downloads its best video,
                 // not the page itself.
-                let (url, referrer, filename, media_format) = match engine.resolve_media(&url).await {
+                let (url, referrer, filename, media_format, media_audio, media_subtitles) = match media.unwrap_or(Ok(None)) {
                     Ok(Some(media)) => {
-                        let best = &media.variants[0];
-                        (best.url.clone(), Some(media.page_url.clone()), Some(best.file_name.clone()), best.format.clone())
+                        let Some(v) = media.preferred(&settings.preferred_quality) else {
+                            return BridgeResponse::error("There is nothing to download on that page.");
+                        };
+                        let subtitles = media.preferred_subtitles(&settings.preferred_subtitles).map(|t| t.id.clone());
+                        (
+                            v.url.clone(),
+                            Some(media.page_url.clone()),
+                            Some(v.file_name.clone()),
+                            v.format.clone(),
+                            v.audio_format.clone(),
+                            subtitles,
+                        )
                     }
                     Ok(None) => {
                         // Never silently save a web page when the browser meant to send a file.
@@ -222,11 +239,20 @@ async fn process(req: BridgeRequest, app: &AppHandle, state: &BridgeState) -> Br
                                 _ => {}
                             }
                         }
-                        (url, referrer, filename, None)
+                        (url, referrer, filename, None, None, None)
                     }
                     Err(e) => return BridgeResponse::error(e.message),
                 };
-                let request = AddRequest { url, referrer, file_name: filename, media_format, start: StartMode::Now, ..Default::default() };
+                let request = AddRequest {
+                    url,
+                    referrer,
+                    file_name: filename,
+                    media_format,
+                    media_audio,
+                    media_subtitles,
+                    start: StartMode::Now,
+                    ..Default::default()
+                };
                 match engine.add(request) {
                     Ok(rec) => BridgeResponse { ok: true, version, download_id: Some(rec.id), ..Default::default() },
                     Err(e) => BridgeResponse::error(e.message),

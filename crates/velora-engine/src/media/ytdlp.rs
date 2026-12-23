@@ -10,7 +10,7 @@
 //! dialog already fetched ([`super::info_cache`]), and when a site does push back it waits and tries
 //! again later, holding the queue's other requests to that site meanwhile.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use url::Url;
 
-use super::{MediaVariant, ResolvedMedia};
+use super::{MediaVariant, Playlist, PlaylistEntry, ResolvedMedia, SubtitleTrack};
 use crate::category::categorize;
 use crate::download::task::{TaskEnv, TaskOutcome};
 use crate::model::{DownloadRecord, DownloadStatus, ErrorInfo};
@@ -40,6 +40,8 @@ const RATE_LIMIT_DELAYS: &[u64] = &[10 * 60, 20 * 60, 40 * 60, 60 * 60, 60 * 60]
 const NETWORK_DELAYS: &[u64] = &[30, 2 * 60, 5 * 60, 15 * 60, 30 * 60];
 /// Resolutions offered as separate choices, highest first.
 const MAX_CHOICES: usize = 6;
+/// Videos listed from one playlist or channel.
+const MAX_PLAYLIST: usize = 500;
 
 /// Sites whose pages are worth handing to yt-dlp straight away. Other HTML pages are tried only
 /// when yt-dlp is already installed.
@@ -108,6 +110,8 @@ pub async fn resolve(ytdlp: &Path, tools: &Tools, settings: &Settings, url: &Url
         return Ok(Some(media_from_info(&json, url)));
     }
     let mut args = vec!["--ignore-config".to_string(), "-J".into(), "--no-playlist".into(), "--no-warnings".into(), "--no-color".into()];
+    // List a playlist's videos without asking the site about each one. One extra tells whether there are more.
+    args.extend(["--flat-playlist".into(), "--playlist-end".into(), (MAX_PLAYLIST + 1).to_string()]);
     args.extend(network_args(settings));
     args.extend(js_args(tools));
     args.extend(["--".into(), url.to_string()]);
@@ -144,7 +148,7 @@ pub async fn resolve(ytdlp: &Path, tools: &Tools, settings: &Settings, url: &Url
     let json: Value =
         serde_json::from_slice(&out).map_err(|_| ErrorInfo::new("tool_run", "yt-dlp returned something Velora couldn't read."))?;
     if json.get("_type").and_then(Value::as_str) == Some("playlist") {
-        return Err(ErrorInfo::new("playlist", "This link is a playlist or channel. Open a single video and copy its link instead."));
+        return playlist_from_info(&json, url).map(Some);
     }
     match json.get("live_status").and_then(Value::as_str) {
         Some("is_upcoming") => {
@@ -155,6 +159,84 @@ pub async fn resolve(ytdlp: &Path, tools: &Tools, settings: &Settings, url: &Url
         _ => tools.info.put(url.as_str(), &out),
     }
     Ok(Some(media_from_info(&json, url)))
+}
+
+/// Turn a flat playlist into a list to choose from. Channels nest their tabs (Videos, Shorts, Live).
+fn playlist_from_info(info: &Value, page: &Url) -> Result<ResolvedMedia, ErrorInfo> {
+    fn collect(info: &Value, seen: &mut HashSet<String>, out: &mut Vec<PlaylistEntry>) {
+        for e in info.get("entries").and_then(Value::as_array).into_iter().flatten() {
+            if e.get("entries").is_some() {
+                collect(e, seen, out);
+                continue;
+            }
+            let link =
+                ["url", "webpage_url"].iter().filter_map(|k| e.get(*k)?.as_str()).find_map(|u| crate::security::parse_download_url(u).ok());
+            let title = e.get("title").and_then(Value::as_str).unwrap_or("").trim();
+            let gone = matches!(title, "[Private video]" | "[Deleted video]" | "[Unavailable video]");
+            let Some(link) = link.filter(|_| !gone) else { continue };
+            if seen.insert(link.to_string()) {
+                out.push(PlaylistEntry {
+                    title: if title.is_empty() { link.path().trim_matches('/').to_string() } else { title.to_string() },
+                    url: link.into(),
+                    duration_secs: e.get("duration").and_then(Value::as_f64).map(|d| d as u64),
+                });
+            }
+        }
+    }
+    let (mut seen, mut entries) = (HashSet::new(), Vec::new());
+    collect(info, &mut seen, &mut entries);
+    if entries.is_empty() {
+        return Err(ErrorInfo::new("playlist", "There are no videos in this playlist that Velora can download."));
+    }
+    let truncated = entries.len() > MAX_PLAYLIST;
+    entries.truncate(MAX_PLAYLIST);
+    let text = |k: &str| info.get(k).and_then(Value::as_str).map(str::to_string);
+    Ok(ResolvedMedia {
+        source: text("extractor_key").map(|k| pretty_source(&k)).unwrap_or_else(|| host_key(page)),
+        page_url: page.to_string(),
+        title: text("title").unwrap_or_else(|| "Playlist".into()),
+        author: text("uploader").or_else(|| text("channel")),
+        variants: Vec::new(),
+        subtitles: Vec::new(),
+        playlist: Some(Playlist { entries, truncated }),
+    })
+}
+
+/// Subtitles people uploaded, then automatic captions in the video's own language and English. Sites
+/// machine-translate captions into a hundred languages; those aren't worth listing.
+fn subtitle_tracks(info: &Value) -> Vec<SubtitleTrack> {
+    let names = |key: &str| -> Vec<(String, String)> {
+        let Some(map) = info.get(key).and_then(Value::as_object) else { return Vec::new() };
+        map.iter()
+            .filter(|(code, tracks)| is_subtitle_id(code) && *code != "live_chat" && tracks.as_array().is_some_and(|t| !t.is_empty()))
+            .map(|(code, tracks)| {
+                let name = tracks.as_array().and_then(|t| t.iter().find_map(|t| t.get("name")?.as_str())).unwrap_or(code);
+                (code.clone(), name.to_string())
+            })
+            .collect()
+    };
+    let mut tracks: Vec<SubtitleTrack> = names("subtitles").into_iter().map(|(id, name)| SubtitleTrack { id, name, auto: false }).collect();
+    let spoken = info.get("language").and_then(Value::as_str).unwrap_or("");
+    let same = |a: &str, b: &str| !b.is_empty() && a.split('-').next() == b.split('-').next();
+    let mut auto = names("automatic_captions");
+    // `en-orig` is what was said; `en` may be a translation of it. Keep one per language.
+    auto.sort_by_key(|(code, _)| (!code.ends_with("-orig"), code.len()));
+    let mut listed = HashSet::new();
+    for (code, name) in auto {
+        let base = code.split('-').next().unwrap_or(&code).to_string();
+        if (same(&code, spoken) || base == "en" || code.ends_with("-orig")) && listed.insert(base) {
+            let name = name.trim_end_matches(" (Original)").to_string();
+            tracks.push(SubtitleTrack { id: format!("auto:{code}"), name, auto: true });
+        }
+    }
+    tracks
+}
+
+/// Language codes come from sites and end up on yt-dlp's command line, where `--sub-langs` is a
+/// pattern; accept plain codes only.
+pub fn is_subtitle_id(id: &str) -> bool {
+    let code = id.strip_prefix("auto:").unwrap_or(id);
+    (1..=24).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') && !code.starts_with('-')
 }
 
 fn js_args(tools: &Tools) -> Vec<String> {
@@ -222,6 +304,7 @@ pub(crate) fn media_from_info(info: &Value, page: &Url) -> ResolvedMedia {
             mime: format!("video/{ext}"),
             file_name: sanitize_file_name(&format!("{stem} ({h}p).{ext}")),
             format: Some(format),
+            audio_format: None,
             size,
         });
     }
@@ -236,6 +319,7 @@ pub(crate) fn media_from_info(info: &Value, page: &Url) -> ResolvedMedia {
             mime: "video/mp4".into(),
             file_name: sanitize_file_name(&format!("{stem}.mp4")),
             format: Some("bv*+ba/b".into()),
+            audio_format: None,
             size: None,
         });
     }
@@ -253,10 +337,26 @@ pub(crate) fn media_from_info(info: &Value, page: &Url) -> ResolvedMedia {
             mime: format!("audio/{ext}"),
             file_name: sanitize_file_name(&format!("{stem}.{ext}")),
             format: Some("ba[ext=m4a]/ba".into()),
+            audio_format: None,
             size: size_of(audio),
         });
     }
-    if variants.is_empty() {
+    // MP3 works whenever there is sound, also when the site only has it together with the picture.
+    if formats.iter().any(|f| has_audio(f)) {
+        variants.push(MediaVariant {
+            url: page.to_string(),
+            label: "Audio only · MP3".into(),
+            width: None,
+            height: None,
+            bitrate: None,
+            mime: "audio/mpeg".into(),
+            file_name: sanitize_file_name(&format!("{stem}.mp3")),
+            format: Some("ba/b".into()),
+            audio_format: Some("mp3".into()),
+            size: None,
+        });
+    }
+    if variants.iter().all(|v| v.audio_format.is_some()) {
         // Audio-only sites and single-file pages without a format list.
         let ext = s("ext").unwrap_or_else(|| "mp4".into());
         variants.push(MediaVariant {
@@ -268,10 +368,11 @@ pub(crate) fn media_from_info(info: &Value, page: &Url) -> ResolvedMedia {
             mime: format!("{}/{ext}", if formats.iter().any(|f| has_video(f)) || formats.is_empty() { "video" } else { "audio" }),
             file_name: sanitize_file_name(&format!("{stem}.{ext}")),
             format: Some("b/bv*+ba".into()),
+            audio_format: None,
             size: num(info, "filesize").or_else(|| num(info, "filesize_approx")).map(|v| v as u64),
         });
     }
-    ResolvedMedia { source, page_url: page.to_string(), title, author, variants }
+    ResolvedMedia { source, page_url: page.to_string(), title, author, variants, subtitles: subtitle_tracks(info), playlist: None }
 }
 
 fn pretty_source(key: &str) -> String {
@@ -409,7 +510,8 @@ async fn run_inner(env: &TaskEnv, tools: &Tools) -> Result<(), Option<ErrorInfo>
     let page = Url::parse(&rec.url).map_err(|_| Some(ErrorInfo::new("invalid_url", "This doesn't look like a valid web address.")))?;
 
     let ytdlp = cancellable(env, tools.ensure_ytdlp(&env.client)).await?;
-    let needs_ffmpeg = format.contains('+') || is_stream_manifest(&page);
+    let subtitles = rec.media_subtitles.as_deref().filter(|_| rec.media_audio.is_none());
+    let needs_ffmpeg = format.contains('+') || is_stream_manifest(&page) || rec.media_audio.is_some() || subtitles.is_some();
     let ffmpeg = if needs_ffmpeg { Some(cancellable(env, tools.ensure_ffmpeg(&env.client)).await?) } else { tools.ffmpeg_dir() };
 
     let dest = validate_dest_dir(&rec.dest_dir).map_err(Some)?;
@@ -457,6 +559,19 @@ async fn run_inner(env: &TaskEnv, tools: &Tools) -> Result<(), Option<ErrorInfo>
         "-o".into(),
         format!("{}.%(ext)s", stem.replace('%', "%%")),
     ];
+    if let Some(audio) = &rec.media_audio {
+        // Quality 0 is the best variable bitrate; title and artist go into the file for music players.
+        args.extend(["-x", "--audio-format", audio, "--audio-quality", "0", "--embed-metadata"].map(String::from));
+    }
+    if let Some(track) = subtitles {
+        let code = track.strip_prefix("auto:").unwrap_or(track);
+        args.extend(["--embed-subs", "--sub-langs", code].map(String::from));
+        if track.starts_with("auto:") {
+            args.push("--write-auto-subs".into());
+        }
+        // A video without its subtitles is still worth having.
+        args.push("--ignore-errors".into());
+    }
     if rec.restart_pending || rec.overwrite {
         args.push("--force-overwrites".into());
     }
@@ -527,7 +642,8 @@ async fn run_inner(env: &TaskEnv, tools: &Tools) -> Result<(), Option<ErrorInfo>
     if env.cancel.is_cancelled() {
         return Err(None);
     }
-    if !status.success() {
+    let only_subtitles_failed = subtitles.is_some() && final_path.as_deref().is_some_and(Path::is_file);
+    if !status.success() && !only_subtitles_failed {
         return Err(Some(readable_error(&stderr, &page)));
     }
 
@@ -608,6 +724,7 @@ fn is_temp_name(rest: &str) -> bool {
     let lower = rest.to_ascii_lowercase();
     lower.ends_with(".part")
         || lower.ends_with(".ytdl")
+        || lower.ends_with(".vtt")
         || lower.contains(".part-frag")
         || lower.contains(".temp.")
         || lower.strip_prefix(".f").is_some_and(|r| {
@@ -670,13 +787,59 @@ mod tests {
         let page = Url::parse("https://www.youtube.com/watch?v=x").unwrap();
         let m = media_from_info(&info, &page);
         assert_eq!(m.source, "YouTube");
-        assert_eq!(m.variants.len(), 3);
+        assert_eq!(m.variants.len(), 4);
+        assert_eq!(m.variants[3].audio_format.as_deref(), Some("mp3"));
         assert_eq!(m.variants[0].height, Some(1080));
         assert_eq!(m.variants[0].size, Some(10_000));
         assert_eq!(m.variants[0].file_name, "My Clip (1080p).mp4");
         assert!(m.variants[0].format.as_deref().unwrap().contains("+ba"));
         assert!(m.variants[2].label.starts_with("Audio only"));
         assert!(m.variants.iter().all(|v| v.url == page.as_str()));
+    }
+
+    #[test]
+    fn remembered_quality_picks_the_closest_variant() {
+        let v = |h: u64| serde_json::json!({"ext": "mp4", "vcodec": "avc1", "acodec": "none", "height": h});
+        let info = serde_json::json!({"title": "t", "formats": [v(2160), v(720), v(360), {"ext": "m4a", "vcodec": "none", "acodec": "mp4a", "abr": 128.0}]});
+        let m = media_from_info(&info, &Url::parse("https://youtu.be/x").unwrap());
+        let label = |q: &str| m.preferred(q).unwrap().label.clone();
+        assert_eq!(label("best"), "2160p");
+        assert_eq!(label("1080"), "720p");
+        assert_eq!(label("360"), "360p");
+        assert_eq!(label("144"), "360p", "nothing that small: the smallest there is");
+        assert_eq!(label("audio"), "Audio only · m4a");
+        assert_eq!(label("mp3"), "Audio only · MP3");
+        assert_eq!(label("nonsense"), "2160p");
+    }
+
+    #[test]
+    fn playlists_and_channels_are_listed() {
+        let info = serde_json::json!({"_type": "playlist", "title": "Channel", "extractor_key": "YoutubeTab", "entries": [
+            {"_type": "playlist", "entries": [
+                {"_type": "url", "url": "https://www.youtube.com/watch?v=a", "title": "One", "duration": 61.5},
+                {"_type": "url", "url": "https://www.youtube.com/watch?v=b", "title": "[Private video]"},
+                {"_type": "url", "url": "https://www.youtube.com/watch?v=a", "title": "One again"}]},
+            {"_type": "playlist", "entries": [{"_type": "url", "url": "https://www.youtube.com/shorts/c", "title": "Short"}, {"url": "javascript:x", "title": "bad"}]}]});
+        let page = Url::parse("https://www.youtube.com/@x").unwrap();
+        let m = playlist_from_info(&info, &page).unwrap();
+        let list = m.playlist.unwrap();
+        assert_eq!(list.entries.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["One", "Short"]);
+        assert_eq!((list.entries[0].duration_secs, list.truncated, m.source.as_str()), (Some(61), false, "YouTube"));
+        let long: Vec<_> = (0..=MAX_PLAYLIST).map(|i| serde_json::json!({"url": format!("https://e.com/{i}"), "title": "x"})).collect();
+        let list = playlist_from_info(&serde_json::json!({"entries": long}), &page).unwrap().playlist.unwrap();
+        assert_eq!((list.entries.len(), list.truncated), (MAX_PLAYLIST, true));
+        assert_eq!(playlist_from_info(&serde_json::json!({"entries": []}), &page).unwrap_err().code, "playlist");
+    }
+
+    #[test]
+    fn subtitles_list_real_ones_and_spoken_captions() {
+        let t = |name: &str| serde_json::json!([{"ext": "vtt", "name": name}]);
+        let info = serde_json::json!({"language": "ur", "subtitles": {"de": t("German"), "live_chat": t("chat"), "en,.*": t("bad")},
+            "automatic_captions": {"ur-orig": t("Urdu (Original)"), "ur": t("Urdu"), "en": t("English"), "fr": t("French")}});
+        let ids: Vec<_> = subtitle_tracks(&info).into_iter().map(|t| (t.id, t.name)).collect();
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(ids, [s("de", "German"), s("auto:ur-orig", "Urdu"), s("auto:en", "English")]);
+        assert!(is_subtitle_id("zh-Hans") && !is_subtitle_id("all,-live") && !is_subtitle_id("--exec") && !is_subtitle_id("auto:"));
     }
 
     #[test]

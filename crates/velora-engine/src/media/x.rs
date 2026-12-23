@@ -198,6 +198,7 @@ pub async fn resolve(client: &Client, endpoint: &str, page: &Url) -> Result<Reso
                 mime: "video/mp4".into(),
                 file_name: sanitize_file_name(&format!("{stem}{suffix}{res}.mp4")),
                 format: None,
+                audio_format: None,
                 size: None,
             });
         }
@@ -206,7 +207,7 @@ pub async fn resolve(client: &Client, endpoint: &str, page: &Url) -> Result<Reso
         return Err(ErrorInfo::new("no_video", "This X post doesn't contain a downloadable video."));
     }
     let title: String = post.text.unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
-    Ok(ResolvedMedia { source: "X".into(), page_url: page.to_string(), title, author, variants })
+    Ok(ResolvedMedia { source: "X".into(), page_url: page.to_string(), title, author, variants, subtitles: Vec::new(), playlist: None })
 }
 
 /// `…/vid/avc1/1280x720/abc.mp4` → (1280, 720).

@@ -43,6 +43,8 @@ function rec(partial: Partial<DownloadRecord> & Pick<DownloadRecord, "fileName" 
     id: id(),
     kind: "http",
     mediaFormat: null,
+    mediaAudio: null,
+    mediaSubtitles: null,
     infoHash: null,
     finalUrl: partial.url,
     nameAuto: false,
@@ -109,6 +111,8 @@ let settings: Settings = {
   overwritePolicy: "ask",
   maxActive: 3,
   defaultConnections: 8,
+  preferredQuality: "best",
+  preferredSubtitles: "",
   maxRetries: 5,
   retryMaxDelaySecs: 60,
   resumeOnStartup: true,
@@ -411,6 +415,18 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       }
       case "resolve_media": {
         const url = String(a.url);
+        if (/youtube\.com\/(playlist|@)/.test(url)) {
+          const topics = ["Setting up", "First steps", "Working with files", "Error handling", "Testing", "Async basics", "Traits explained", "Building a CLI", "Publishing", "Performance", "Macros", "Wrap-up", "Questions and answers", "Bonus: tooling"];
+          return {
+            source: "YouTube",
+            pageUrl: url,
+            title: "Learn Rust: full course (preview data)",
+            author: "Example Channel",
+            variants: [],
+            subtitles: [],
+            playlist: { truncated: false, entries: topics.map((t, i) => ({ url: `https://www.youtube.com/watch?v=${i ? `p${i}` : "preview"}`, title: `${i + 1}. ${t}`, durationSecs: 340 + i * 97 })) },
+          };
+        }
         if (/^https:\/\/(www\.)?(youtube\.com\/watch|youtu\.be\/)/.test(url)) {
           // What yt-dlp reports for a video page (preview data).
           return {
@@ -419,10 +435,16 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
             title: "Sample video title (preview data)",
             author: "Example Channel",
             variants: [
-              { url, label: "1080p", width: 1920, height: 1080, bitrate: 4_400_000, mime: "video/mp4", fileName: "Sample video title (1080p).mp4", format: "bv*[height=1080][ext=mp4]+ba[ext=m4a]/bv*[height=1080]+ba/b[height=1080]", size: 212 * MB },
-              { url, label: "720p", width: 1280, height: 720, bitrate: 2_300_000, mime: "video/mp4", fileName: "Sample video title (720p).mp4", format: "bv*[height=720][ext=mp4]+ba[ext=m4a]/bv*[height=720]+ba/b[height=720]", size: 118 * MB },
-              { url, label: "Audio only · m4a", width: null, height: null, bitrate: 129_000, mime: "audio/m4a", fileName: "Sample video title.m4a", format: "ba[ext=m4a]/ba", size: 9 * MB },
+              { url, label: "1080p", width: 1920, height: 1080, bitrate: 4_400_000, mime: "video/mp4", fileName: "Sample video title (1080p).mp4", format: "bv*[height=1080][ext=mp4]+ba[ext=m4a]/bv*[height=1080]+ba/b[height=1080]", audioFormat: null, size: 212 * MB },
+              { url, label: "720p", width: 1280, height: 720, bitrate: 2_300_000, mime: "video/mp4", fileName: "Sample video title (720p).mp4", format: "bv*[height=720][ext=mp4]+ba[ext=m4a]/bv*[height=720]+ba/b[height=720]", audioFormat: null, size: 118 * MB },
+              { url, label: "Audio only · m4a", width: null, height: null, bitrate: 129_000, mime: "audio/m4a", fileName: "Sample video title.m4a", format: "ba[ext=m4a]/ba", audioFormat: null, size: 9 * MB },
+              { url, label: "Audio only · MP3", width: null, height: null, bitrate: null, mime: "audio/mpeg", fileName: "Sample video title.mp3", format: "ba/b", audioFormat: "mp3", size: null },
             ],
+            subtitles: [
+              { id: "en", name: "English", auto: false },
+              { id: "auto:ur-orig", name: "Urdu", auto: true },
+            ],
+            playlist: null,
           };
         }
         if (!/^https:\/\/(www\.)?(x|twitter)\.com\/[^/]+\/status\/\d+/.test(url)) return null;
@@ -432,9 +454,11 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
           title: "Sample post text (preview data)",
           author: "example",
           variants: [
-            { url: "https://video.twimg.com/sample/vid/avc1/1280x720/a.mp4", label: "1280×720", width: 1280, height: 720, bitrate: 2176000, mime: "video/mp4", fileName: "example_1_720p.mp4", format: null, size: null },
-            { url: "https://video.twimg.com/sample/vid/avc1/640x360/b.mp4", label: "640×360", width: 640, height: 360, bitrate: 832000, mime: "video/mp4", fileName: "example_1_360p.mp4", format: null, size: null },
+            { url: "https://video.twimg.com/sample/vid/avc1/1280x720/a.mp4", label: "1280×720", width: 1280, height: 720, bitrate: 2176000, mime: "video/mp4", fileName: "example_1_720p.mp4", format: null, audioFormat: null, size: null },
+            { url: "https://video.twimg.com/sample/vid/avc1/640x360/b.mp4", label: "640×360", width: 640, height: 360, bitrate: 832000, mime: "video/mp4", fileName: "example_1_360p.mp4", format: null, audioFormat: null, size: null },
           ],
+          subtitles: [],
+          playlist: null,
         };
       }
       default:

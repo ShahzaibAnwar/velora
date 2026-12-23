@@ -24,8 +24,10 @@ fn main() {
         queue_leaves_a_throttling_site_alone().await;
         private_videos_fail_at_once().await;
         progress_survives_a_restart().await;
+        playlists_become_a_list().await;
+        mp3_and_subtitles_reach_ytdlp().await;
     });
-    println!("media_retry: 5 passed");
+    println!("media_retry: 7 passed");
 }
 
 fn fake_ytdlp(dir: &Path) -> i32 {
@@ -50,16 +52,28 @@ fn fake_ytdlp(dir: &Path) -> i32 {
         }
         _ => {}
     }
+    if args.iter().any(|a| a == "-J") && args.last().unwrap().contains("list=") {
+        assert!(args.iter().any(|a| a == "--flat-playlist"), "a playlist must not be asked about video by video");
+        println!(
+            r#"{{"_type":"playlist","title":"Course","entries":[{{"_type":"url","url":"https://www.youtube.com/watch?v=p1","title":"First"}},{{"_type":"url","url":"https://www.youtube.com/watch?v=p2","title":"Second"}}]}}"#
+        );
+        return 0;
+    }
     if args.iter().any(|a| a == "-J") {
         println!(
             r#"{{"title":"Clip","extractor_key":"Youtube","formats":[{{"vcodec":"avc1","acodec":"mp4a","height":360,"ext":"mp4"}}]}}"#
         );
         return 0;
     }
-    let file = PathBuf::from(value("-P").unwrap()).join(value("-o").unwrap().replace("%(ext)s", "mp4"));
+    let file = PathBuf::from(value("-P").unwrap())
+        .join(value("-o").unwrap().replace("%(ext)s", if args.iter().any(|a| a == "-x") { "mp3" } else { "mp4" }));
     std::fs::write(&file, vec![7u8; 10_000]).unwrap();
     println!("[velora-progress] 10000 10000 NA finished");
     println!("[velora-file] {}", file.display());
+    if std::fs::read_to_string(dir.join("mode.txt")).unwrap().trim() == "no-subtitles" {
+        eprintln!("ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests");
+        return 1;
+    }
     0
 }
 
@@ -180,4 +194,43 @@ async fn progress_survives_a_restart() {
     s.engine.shutdown().await;
     let again = Setup::open(s.dir.path()).await;
     assert_eq!(again.get(&rec.id).unwrap().downloaded, 5000);
+}
+
+async fn playlists_become_a_list() {
+    let s = Setup::new("ok").await;
+    let media = s.engine.resolve_media("https://www.youtube.com/playlist?list=PL1").await.unwrap().unwrap();
+    let titles: Vec<_> = media.playlist.unwrap().entries.into_iter().map(|e| e.title).collect();
+    assert_eq!((media.title.as_str(), titles), ("Course", vec!["First".to_string(), "Second".to_string()]));
+    assert_eq!(s.calls().len(), 1);
+}
+
+async fn mp3_and_subtitles_reach_ytdlp() {
+    let s = Setup::new("no-subtitles").await;
+    std::fs::create_dir_all(s.dir.path().join("data/tools/ffmpeg")).unwrap();
+    std::fs::write(s.dir.path().join("data/tools/ffmpeg/ffmpeg.exe"), b"").unwrap();
+    std::fs::write(s.dir.path().join("data/tools/ffmpeg/ffmpeg"), b"").unwrap();
+    let add = |name: &str, audio: Option<&str>, subs: Option<&str>| {
+        let req = AddRequest {
+            url: format!("https://www.youtube.com/watch?v={name}"),
+            file_name: Some(format!("{name}.mp4")),
+            media_format: Some("ba/b".into()),
+            media_audio: audio.map(Into::into),
+            media_subtitles: subs.map(Into::into),
+            start: StartMode::Now,
+            ..Default::default()
+        };
+        s.engine.add(req).unwrap()
+    };
+    // The site refusing the subtitles doesn't cost the user the video.
+    let video = add("subbed", None, Some("auto:en"));
+    s.wait(&video.id, DownloadStatus::Completed).await;
+    s.mode("ok");
+    let song = add("song", Some("mp3"), Some("en"));
+    let song = s.wait(&song.id, DownloadStatus::Completed).await;
+    assert_eq!(song.file_name, "song.mp3");
+    let odd = add("odd", Some("exe; rm"), Some("--exec"));
+    assert_eq!((odd.media_audio, odd.media_subtitles), (None, None));
+    let calls = s.calls();
+    assert!(calls[0].contains("--embed-subs\u{1f}--sub-langs\u{1f}en\u{1f}--write-auto-subs"), "{}", calls[0]);
+    assert!(calls[1].contains("-x\u{1f}--audio-format\u{1f}mp3") && !calls[1].contains("--embed-subs"), "{}", calls[1]);
 }

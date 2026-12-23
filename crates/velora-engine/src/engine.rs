@@ -507,6 +507,8 @@ impl Engine {
             id: id.clone(),
             kind,
             url: link,
+            media_audio: req.media_audio.filter(|a| kind == DownloadKind::Media && a == "mp3"),
+            media_subtitles: req.media_subtitles.filter(|t| kind == DownloadKind::Media && ytdlp::is_subtitle_id(t)),
             media_format,
             info_hash: None,
             final_url: None,
@@ -923,6 +925,8 @@ impl Engine {
             .map(|r| ExportItem {
                 kind: r.kind,
                 media_format: r.media_format,
+                media_audio: r.media_audio,
+                media_subtitles: r.media_subtitles,
                 url: r.url,
                 file_name: r.file_name,
                 dest_dir: r.dest_dir,
@@ -963,6 +967,8 @@ impl Engine {
                     id: uuid::Uuid::new_v4().to_string(),
                     kind: item.kind,
                     url,
+                    media_audio: item.media_audio,
+                    media_subtitles: item.media_subtitles,
                     media_format: item.media_format,
                     info_hash: None,
                     final_url: None,
@@ -1006,6 +1012,8 @@ impl Engine {
                     category: Some(item.category),
                     start: StartMode::Paused,
                     checksum: item.checksum,
+                    media_audio: item.media_audio,
+                    media_subtitles: item.media_subtitles,
                     media_format: item.media_format,
                     ..Default::default()
                 };
@@ -1053,6 +1061,10 @@ struct ExportItem {
     kind: DownloadKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     media_format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media_audio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    media_subtitles: Option<String>,
     url: String,
     file_name: String,
     dest_dir: String,

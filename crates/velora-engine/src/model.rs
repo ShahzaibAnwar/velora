@@ -145,6 +145,12 @@ pub struct DownloadRecord {
     /// yt-dlp format selector for media downloads.
     #[serde(default)]
     pub media_format: Option<String>,
+    /// Convert a media download's audio to this format (`mp3`).
+    #[serde(default)]
+    pub media_audio: Option<String>,
+    /// Subtitle track to put into a video; see [`crate::media::SubtitleTrack::id`].
+    #[serde(default)]
+    pub media_subtitles: Option<String>,
     /// For torrents, set once Velora has chosen where the files go (`dest_dir/file_name`).
     #[serde(default)]
     pub info_hash: Option<String>,
@@ -264,6 +270,10 @@ pub struct AddRequest {
     /// yt-dlp format selector from a resolved media variant; makes this a media download.
     #[serde(default)]
     pub media_format: Option<String>,
+    #[serde(default)]
+    pub media_audio: Option<String>,
+    #[serde(default)]
+    pub media_subtitles: Option<String>,
 }
 
 /// What the server told us about a URL.

@@ -30,6 +30,9 @@ pub struct MediaVariant {
     /// yt-dlp format selector. When set, `url` is the page and yt-dlp does the download.
     #[serde(default)]
     pub format: Option<String>,
+    /// Convert the audio to this format afterwards (`mp3`).
+    #[serde(default)]
+    pub audio_format: Option<String>,
     /// Size in bytes, exact or estimated by the site.
     #[serde(default)]
     pub size: Option<u64>,
@@ -43,8 +46,62 @@ pub struct ResolvedMedia {
     pub page_url: String,
     pub title: String,
     pub author: Option<String>,
-    /// Best quality first.
+    /// Best quality first. Empty for a playlist.
     pub variants: Vec<MediaVariant>,
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleTrack>,
+    /// Set when the link is a playlist or channel instead of one video.
+    #[serde(default)]
+    pub playlist: Option<Playlist>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleTrack {
+    /// What to request: a language code, or `auto:<code>` for automatic captions.
+    pub id: String,
+    pub name: String,
+    pub auto: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playlist {
+    pub entries: Vec<PlaylistEntry>,
+    /// The playlist is longer than what Velora lists.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaylistEntry {
+    pub url: String,
+    pub title: String,
+    pub duration_secs: Option<u64>,
+}
+
+impl ResolvedMedia {
+    /// The variant for a remembered quality: `best`, a height such as `1080` (that or the next lower
+    /// one), `audio` or `mp3`.
+    pub fn preferred(&self, quality: &str) -> Option<&MediaVariant> {
+        let audio = |mp3: bool| self.variants.iter().find(|v| v.mime.starts_with("audio/") && v.audio_format.is_some() == mp3);
+        let picked = match quality {
+            "mp3" => audio(true),
+            "audio" => audio(false),
+            q => q.parse::<u32>().ok().and_then(|max| {
+                let video = || self.variants.iter().filter(|v| v.height.is_some());
+                video().find(|v| v.height <= Some(max)).or_else(|| video().next_back())
+            }),
+        };
+        picked.or(self.variants.first())
+    }
+
+    /// The track for a remembered subtitle language, if this video has it.
+    pub fn preferred_subtitles(&self, language: &str) -> Option<&SubtitleTrack> {
+        let base = |code: &str| code.trim_start_matches("auto:").split('-').next().unwrap_or("").to_string();
+        // Real subtitles come before automatic captions in the list.
+        self.subtitles.iter().find(|t| !language.is_empty() && base(&t.id) == base(language))
+    }
 }
 
 /// Streaming services whose catalogue is DRM-protected. Velora never bypasses DRM. Only the page

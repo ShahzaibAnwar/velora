@@ -28,6 +28,9 @@ export interface DownloadRecord {
   /** A magnet link for torrents. */
   url: string;
   mediaFormat: string | null;
+  /** Convert the audio to this format (`mp3`). */
+  mediaAudio: string | null;
+  mediaSubtitles: string | null;
   infoHash: string | null;
   finalUrl: string | null;
   fileName: string;
@@ -78,6 +81,8 @@ export interface AddRequest {
   overwrite?: boolean;
   /** yt-dlp format selector from a resolved media variant. */
   mediaFormat?: string | null;
+  mediaAudio?: string | null;
+  mediaSubtitles?: string | null;
 }
 
 export interface ProbeInfo {
@@ -104,7 +109,21 @@ export interface MediaVariant {
   fileName: string;
   /** yt-dlp format selector; when set, `url` is the page and yt-dlp downloads it. */
   format: string | null;
+  audioFormat: string | null;
   size: number | null;
+}
+
+export interface SubtitleTrack {
+  /** A language code, or `auto:<code>` for automatic captions. */
+  id: string;
+  name: string;
+  auto: boolean;
+}
+
+export interface PlaylistEntry {
+  url: string;
+  title: string;
+  durationSecs: number | null;
 }
 
 /** A page (an X post, a video site, an HLS stream…) resolved to what it offers. Best variant first. */
@@ -113,7 +132,10 @@ export interface ResolvedMedia {
   pageUrl: string;
   title: string;
   author: string | null;
+  /** Empty for a playlist. */
   variants: MediaVariant[];
+  subtitles: SubtitleTrack[];
+  playlist: { entries: PlaylistEntry[]; truncated: boolean } | null;
 }
 
 /** A helper program (yt-dlp, ffmpeg) being downloaded on first use. */
@@ -206,6 +228,9 @@ export interface Settings {
   maxRetries: number;
   retryMaxDelaySecs: number;
   resumeOnStartup: boolean;
+  /** Last chosen on a video site: `best`, a height, `audio` or `mp3`. */
+  preferredQuality: string;
+  preferredSubtitles: string;
   proxy: { mode: ProxyMode; url: string };
   globalSpeedLimit: number;
   scheduledLimit: { window: TimeWindow; limit: number };
