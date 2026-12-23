@@ -23,6 +23,8 @@ All notable changes to Velora are documented here. The format follows
 - Clearing entries said files were untouched while deleting data that downloads could continue from.
   Velora now says how much would be lost and can keep the unfinished ones. Clearing follows the active
   search and filter.
+- Installing a new version could leave the old one running in the tray, so the update seemed to do
+  nothing. The installer now finds a running Velora itself, asks, and closes it.
 - A manual proxy couldn't be set up because the setting was refused before an address could be typed.
 - Interrupted video downloads retry automatically instead of failing, and unfinished video and torrent
   downloads keep showing their progress after a restart.
