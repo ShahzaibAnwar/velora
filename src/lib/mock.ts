@@ -129,6 +129,7 @@ let settings: Settings = {
   accent: "cyan",
   reducedMotion: "system",
   density: "comfortable",
+  checkUpdates: true,
   clipboardMonitor: false,
   diagnosticLogs: true,
   approvedOrigins: [],
@@ -410,6 +411,10 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       case "unregister_native_messaging":
         nm.browsers.forEach((b) => (b.registered = false));
         return { ...nm };
+      case "check_update":
+        return { version: "0.2.0", notes: "## What's new\n- **Playlists** with a checklist\n- Sample notes (preview data)", pageUrl: "https://github.com/ShahzaibAnwar/velora/releases", size: 6 * MB };
+      case "install_update":
+        throw { code: "update", message: "Updates can't be installed in the preview." };
       case "get_when_done":
         return { ...whenDone };
       case "set_when_done":

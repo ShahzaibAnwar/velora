@@ -15,7 +15,7 @@ The **Velora v0.1** column describes what this repository actually implements (s
 | --- | --- | --- | --- | --- | --- | --- |
 | HTTP/HTTPS | ✅ | ✅ | ✅ | ✅ | ✅ (aria2) | ✅ |
 | FTP | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ (planned) |
-| BitTorrent / Metalink | ❌ | ✅ | ◐ | ✅ | ✅ | ❌ |
+| BitTorrent / Metalink | ❌ | ✅ | ◐ | ✅ | ✅ | ◐ BitTorrent, download only |
 | Multi-connection (range) downloads | ✅ dynamic segmentation | ✅ | ✅ chunks | ✅ `-x/-s/-k` | ✅ | ✅ dynamic splitting |
 | Dynamic re-splitting of slow/finished segments | ✅ (advertised) | ◐ | ◐ | ◐ (`min-split-size`) | ◐ | ✅ |
 | Resume after interruption | ✅ | ✅ | ✅ | ✅ (control file) | ✅ | ✅ (checkpoint file) |
@@ -49,7 +49,7 @@ The **Velora v0.1** column describes what this repository actually implements (s
 | Browser extension | ✅ | ✅ | ✅ (via MyJDownloader / Click'n'Load) | ❌ (third-party) | ◐ | ✅ Chromium + Firefox |
 | Browser ↔ app transport | Proprietary | Native messaging | Local HTTP (Click'n'Load) | JSON-RPC (third-party) | JSON-RPC | Native messaging + paired named pipe |
 | Intercept all browser downloads | ✅ (default on) | ✅ | ◐ | — | ◐ | ◐ opt-in, filtered by extension/size |
-| Video "grabber" on streaming sites | ✅ | ✅ | ✅ (plugins) | ❌ | ❌ | ◐ direct media files only; HLS/DASH labelled, not downloaded |
+| Video "grabber" on streaming sites | ✅ | ✅ | ✅ (plugins) | ❌ | ❌ | ✅ through yt-dlp, no DRM services |
 | Tray, notifications | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | Taskbar progress | ✅ | ✅ | ❌ | — | ✅ | ✅ |
 | Remote / headless control | ❌ | ◐ (remote) | ✅ (MyJD) | ✅ (RPC) | ◐ | ❌ |

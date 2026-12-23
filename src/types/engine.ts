@@ -104,6 +104,14 @@ export interface ProbeInfo {
   files?: { path: string; size: number }[];
 }
 
+/** A newer Velora on GitHub. `notes` is Markdown. */
+export interface Update {
+  version: string;
+  notes: string;
+  pageUrl: string;
+  size: number;
+}
+
 /** What to do once all downloads are finished; `secondsLeft` is set while counting down. */
 export interface WhenDone {
   action: "nothing" | "quit" | "sleep" | "shutDown";
@@ -259,6 +267,7 @@ export interface Settings {
   accent: "cyan" | "violet" | "mint" | "coral";
   reducedMotion: "system" | "on" | "off";
   density: "comfortable" | "compact";
+  checkUpdates: boolean;
   clipboardMonitor: boolean;
   diagnosticLogs: boolean;
   approvedOrigins: string[];

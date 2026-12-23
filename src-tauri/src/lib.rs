@@ -6,6 +6,7 @@ mod events;
 mod logging;
 mod state;
 mod system;
+mod update;
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, RwLock};
@@ -157,6 +158,7 @@ pub fn run() {
             bridge::server::start(handle.clone(), bridge);
             system::clipboard::start(handle.clone(), clipboard);
             system::when_done::start(handle.clone());
+            update::start(handle.clone());
             system::tray::create(app)?;
             if let Err(e) = commands::app::apply_autostart(&handle, settings.launch_on_startup) {
                 tracing::warn!(error = %e.message, "autostart sync failed");
@@ -253,6 +255,10 @@ pub fn run() {
             commands::app::read_clipboard,
             commands::app::set_clipboard,
             commands::app::quit_app,
+            update::get_update,
+            update::check_update,
+            update::update_progress,
+            update::install_update,
             commands::app::get_when_done,
             commands::app::set_when_done,
             commands::browser::native_messaging_status,

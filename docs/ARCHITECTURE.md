@@ -205,6 +205,9 @@ While anything is downloading, the app asks Windows not to sleep (`SetThreadExec
 | `system/taskbar.rs` | Aggregated taskbar progress. |
 | `system/clipboard.rs` | Opt-in watcher: polls `GetClipboardSequenceNumber` (cheap), reads text only when it changes. |
 | `system/native_messaging.rs` | Writes/removes the native-host manifests and `HKCU` registry keys on user request. |
+| `system/when_done.rs` | Sleep, shut down or quit once every download has finished, after a cancellable countdown. |
+| `system/file_types.rs` | Opt-in `HKCU` registration for magnet links and `.torrent` files. |
+| `update.rs` | Daily update check (engine `update.rs` finds, downloads and verifies); runs the installer on request, then quits. |
 | `bridge/` | Named-pipe server (`first_pipe_instance`, remote clients rejected) and the native-host client. |
 
 ## Frontend (`src`)

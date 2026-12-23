@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { api, listen, onFilesDropped, toError } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
-import type { EngineEvent, WhenDone } from "@/types/engine";
+import type { EngineEvent, Update, WhenDone } from "@/types/engine";
 
 export interface ApprovalRequest {
   origin: string;
@@ -35,6 +35,8 @@ export function useBackendEvents(onApproval: (req: ApprovalRequest) => void) {
     sub<ApprovalRequest>("bridge://approval", onApproval);
     sub<WhenDone>("app://when-done", (whenDone) => useStore.setState({ whenDone }));
     api.getWhenDone().then((whenDone) => useStore.setState({ whenDone })).catch(() => {});
+    sub<Update | null>("app://update", (update) => useStore.setState({ update }));
+    api.getUpdate().then((update) => useStore.setState({ update })).catch(() => {});
     // A click on a notification.
     sub<string>("app://select", (id) => {
       const s = useStore.getState();

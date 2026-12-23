@@ -27,6 +27,7 @@ pub mod settings;
 pub mod storage;
 pub mod tools;
 pub mod torrent;
+pub mod update;
 pub mod util;
 
 pub use engine::{ClearScope, Engine, EngineConfig, EventSink};

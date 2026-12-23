@@ -68,13 +68,19 @@ pub struct ToolSetup {
 }
 
 /// Reports one install's progress into [`Tools::setup`] and clears it when dropped.
-struct Progress {
+pub(crate) struct Progress {
     tool: &'static str,
     shared: Option<Arc<StdMutex<Option<ToolSetup>>>>,
 }
 
 impl Progress {
-    fn silent() -> Self {
+    pub(crate) fn shared(tool: &'static str, shared: Arc<StdMutex<Option<ToolSetup>>>) -> Self {
+        let p = Self { tool, shared: Some(shared) };
+        p.update(0, None);
+        p
+    }
+
+    pub(crate) fn silent() -> Self {
         Self { tool: "", shared: None }
     }
 
@@ -117,9 +123,7 @@ impl Tools {
     }
 
     fn progress(&self, tool: &'static str) -> Progress {
-        let p = Progress { tool, shared: Some(self.setup.clone()) };
-        p.update(0, None);
-        p
+        Progress::shared(tool, self.setup.clone())
     }
 
     fn installed_ytdlp(&self) -> Option<PathBuf> {
@@ -413,7 +417,7 @@ const FETCH_POLICY: FetchPolicy = FetchPolicy {
 
 /// Stream `url` into `path`, returning the SHA-256 of what was written. Slow or stalled connections
 /// are replaced and the transfer continues from the current byte with a `Range` request.
-async fn fetch_to_file(client: &Client, url: &str, path: &Path, max: u64, progress: &Progress) -> Result<String, String> {
+pub(crate) async fn fetch_to_file(client: &Client, url: &str, path: &Path, max: u64, progress: &Progress) -> Result<String, String> {
     match fetch_with(client, url, path, max, progress, FETCH_POLICY).await {
         Ok(hash) => Ok(hash),
         Err(e) => {

@@ -29,8 +29,9 @@ use crate::net::{build_client, probe, RateLimiter};
 use crate::security::{confine, parse_download_url, redact_url, sanitize_file_name, unique_file_name, validate_dest_dir};
 use crate::settings::{Settings, TimeWindow, MAX_CONNECTIONS};
 use crate::storage::Store;
-use crate::tools::Tools;
+use crate::tools::{Progress, ToolSetup, Tools};
 use crate::torrent::{self, TorrentHub};
+use crate::update::{self, Update};
 use crate::util::{now_ms, same_path};
 
 pub type EventSink = Arc<dyn Fn(EngineEvent) + Send + Sync>;
@@ -128,6 +129,8 @@ struct Inner {
     write_fault: Option<WriteFault>,
     tools: Arc<Tools>,
     torrents: Arc<TorrentHub>,
+    /// A Velora installer being downloaded.
+    updating: Arc<Mutex<Option<ToolSetup>>>,
     /// Engine methods may be called from threads outside the runtime (e.g. the UI thread).
     rt: tokio::runtime::Handle,
 }
@@ -194,6 +197,7 @@ impl Engine {
             shutdown: CancellationToken::new(),
             write_fault: config.write_fault,
             tools: Arc::new(Tools::new(config.data_dir.as_ref().map(|d| d.join("tools")))),
+            updating: Arc::default(),
             torrents: Arc::new(TorrentHub::new(config.data_dir.as_ref().map(|d| d.join("torrents")), config.default_download_dir.clone())),
             rt: tokio::runtime::Handle::current(),
         });
@@ -408,6 +412,22 @@ impl Engine {
                 tracing::warn!(error = %e.message, "couldn't prepare a JavaScript runtime in the background");
             }
         });
+    }
+
+    /// Ask GitHub whether there is a version newer than `current`.
+    pub async fn check_update(&self, current: &str) -> Result<Option<Update>, ErrorInfo> {
+        let client = self.inner.client.read().unwrap().clone();
+        update::check(&client, current).await
+    }
+
+    /// Download and verify an update's installer into `dir`.
+    pub async fn download_update(&self, update: &Update, dir: &Path) -> Result<PathBuf, ErrorInfo> {
+        let client = self.inner.client.read().unwrap().clone();
+        update::download(&client, update, dir, &Progress::shared("Velora", self.inner.updating.clone())).await
+    }
+
+    pub fn update_progress(&self) -> Option<ToolSetup> {
+        self.inner.updating.lock().unwrap().clone()
     }
 
     /// Take in a `.torrent` file from disk and return the magnet link to add.

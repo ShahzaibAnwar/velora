@@ -128,6 +128,8 @@ pub struct Settings {
     pub density: String,
 
     // Privacy & integration
+    /// Ask GitHub once a day whether there is a newer Velora.
+    pub check_updates: bool,
     pub clipboard_monitor: bool,
     pub diagnostic_logs: bool,
     /// Browser extension origins the user approved.
@@ -166,6 +168,7 @@ impl Default for Settings {
             accent: "cyan".into(),
             reduced_motion: "system".into(),
             density: "comfortable".into(),
+            check_updates: true,
             clipboard_monitor: false,
             diagnostic_logs: true,
             approved_origins: Vec::new(),

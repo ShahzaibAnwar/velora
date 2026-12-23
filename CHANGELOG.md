@@ -8,7 +8,27 @@ All notable changes to Velora are documented here. The format follows
 
 ## [0.1.0-alpha.4] — unreleased
 
+### Added
+- Select several downloads (Ctrl or Shift click, Ctrl+A) to pause, resume, retry, move or remove them,
+  and "Retry all failed".
+- Playlists and channels: a link lists up to 500 videos to tick, saved in their own folder.
+- Subtitles (including automatic captions in the video's language and English), MP3 conversion, and the
+  last quality and subtitle choice is remembered.
+- Notifications have Open and Show in folder buttons, and clicking one shows the download.
+- When all downloads finish, Velora can quit or put the PC to sleep or shut it down, after a one-minute
+  countdown that can be cancelled.
+- Torrents: choose which files to download, open or drop `.torrent` files, and optionally make Velora
+  the app for magnet links and `.torrent` files (Settings → General).
+- "Update link" gives a download whose link expired a new one and continues from the data on disk, after
+  checking that it is the same file.
+- In-app updates. Velora asks GitHub once a day whether there is a newer version (Settings → About turns
+  this off). Installing only happens on request, after the installer matched its published SHA-256.
+
 ### Fixed
+- Torrents ignored the global speed limit.
+- A file that failed its checksum was still announced as "Download complete".
+- Choosing Low priority while adding a download had no effect.
+- Pressing Enter on a button could also open the selected file.
 - Public YouTube videos failing with "This video is private or needs you to be signed in". YouTube was
   throttling the connection; Velora misread its message. Velora now says so, waits and retries by
   itself, and asks YouTube half as often by downloading from the details the Add dialog already

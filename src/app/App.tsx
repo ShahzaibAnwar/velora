@@ -21,6 +21,7 @@ import { HistoryPage } from "../features/history/HistoryPage";
 import { QueuePage } from "../features/queue/QueuePage";
 import { WhenDoneCountdown } from "../features/queue/WhenDone";
 import { SettingsPage } from "../features/settings/SettingsPage";
+import { UpdateDialog } from "../features/settings/UpdateDialog";
 import { useAppearance } from "../hooks/useAppearance";
 import { useBackendEvents, type ApprovalRequest } from "../hooks/useBackendEvents";
 import { useHotkeys } from "../hooks/useHotkeys";
@@ -94,6 +95,7 @@ export function App() {
         <DialogHost />
         <ClearDialog />
         <WhenDoneCountdown />
+        <UpdateDialog />
         <Toaster />
         <Dialog
           open={Boolean(pending)}

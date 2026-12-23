@@ -31,6 +31,7 @@ vulnerabilities see the repository-level [SECURITY.md](../SECURITY.md).
 | T15 | Vulnerable dependencies | `cargo audit` and `npm audit` run in CI; dependencies kept minimal. | `.github/workflows/ci.yml` |
 | T16 | Tampered helper programs (yt-dlp, ffmpeg) fetched at run time | Fetched only over HTTPS from the projects' official GitHub releases, streamed to a temporary file, compared with the SHA-256 published in the same release, size-capped, and moved into place only on a match. Nothing runs before it is verified. Helpers run without a shell (arguments passed as a list, URL after `--`), inside a Job Object that ends the whole process tree on pause. | `tools.rs`, `process.rs` |
 | T17 | Torrent paths escaping the download folder or overwriting user files | Torrent and file names are sanitised; Velora picks a folder or file name that didn't exist yet and records it (`infoHash`), and only such paths are deleted on cancel. No listening port; Velora doesn't seed. | `torrent.rs` |
+| T18 | A tampered or fake update | The release list and installer come over HTTPS from the project's own GitHub releases only (the download address must start with that repository's). The installer must match the SHA-256 GitHub publishes for it, is size-capped, and is started only when the user asks. Stable versions are never offered pre-releases. | `update.rs` |
 
 ## Things Velora deliberately does not do
 
@@ -38,7 +39,8 @@ vulnerabilities see the repository-level [SECURITY.md](../SECURITY.md).
 - Circumvent DRM, paywalls, authentication, or rate limits (it honours `Retry-After`).
 - Silently intercept browser downloads or silently elevate privileges.
 - Send any data to a server other than the one the user asked to download from, except: GitHub
-  release downloads of yt-dlp and ffmpeg on first use, and, for torrents, BitTorrent trackers, DHT
+  release downloads of yt-dlp, ffmpeg and deno, a daily question to GitHub about newer Velora versions
+  (can be switched off), and, for torrents, BitTorrent trackers, DHT
   nodes and peers (which see the torrent's info hash and the user's IP address, as with any torrent
   client).
 
@@ -47,6 +49,8 @@ vulnerabilities see the repository-level [SECURITY.md](../SECURITY.md).
 - Downloads that require cookies fail (by design). The error message points users back to the browser.
 - yt-dlp's checksum list comes from the same GitHub release as the binary, so it guards against
   corruption and mirror tampering, not against a compromised upstream release.
+- Updates are not signed separately: someone who takes over the GitHub repository could publish a bad
+  installer with a matching checksum. Code signing or a separate update key would close this.
 - The bridge token protects against other users, not against malware already running as the same user
   (which could equally edit Velora's files). This matches the OS security boundary.
 - The installer and binaries are unsigned in the alpha. SmartScreen will warn until a code-signing

@@ -19,6 +19,7 @@ import type {
   Settings,
   Stats,
   ToolSetup,
+  Update,
   WhenDone,
 } from "@/types/engine";
 
@@ -92,6 +93,10 @@ export const api = {
   setClipboard: (text: string) => invoke<void>("set_clipboard", { text }),
   fileTypesStatus: () => invoke<FileTypes>("file_types_status"),
   registerFileTypes: () => invoke<void>("register_file_types"),
+  getUpdate: () => invoke<Update | null>("get_update"),
+  checkUpdate: () => invoke<Update | null>("check_update"),
+  updateProgress: () => invoke<ToolSetup | null>("update_progress"),
+  installUpdate: () => invoke<void>("install_update"),
   getWhenDone: () => invoke<WhenDone>("get_when_done"),
   setWhenDone: (action: WhenDone["action"]) => invoke<WhenDone>("set_when_done", { action }),
   quit: () => invoke<void>("quit_app"),

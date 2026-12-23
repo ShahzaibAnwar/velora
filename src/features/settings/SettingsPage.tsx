@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/feedback";
 import { Input, Segmented, Select, Switch } from "@/components/ui/inputs";
 import { attempt, useClearDialog } from "@/lib/actions";
 import { api, isTauri, pickFolder } from "@/lib/api";
@@ -169,6 +170,15 @@ export function SettingsPage() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   // "Manual" was chosen but there is no address to save yet.
   const [proxyPending, setProxyPending] = useState(false);
+  const update = useStore((s) => s.update);
+  const [checking, setChecking] = useState(false);
+  const checkUpdate = async () => {
+    setChecking(true);
+    const found = await attempt("Couldn't check for updates", () => api.checkUpdate());
+    setChecking(false);
+    if (found === null) toast.success("Velora is up to date");
+    else if (found) useStore.setState({ update: found, updateOpen: true });
+  };
   const [fileTypes, setFileTypes] = useState<FileTypes | null>(null);
 
   useEffect(() => {
@@ -494,7 +504,7 @@ export function SettingsPage() {
         </Card>
         <Card title="Privacy">
           <div className="px-5 py-4 text-[12.5px] leading-relaxed text-muted">
-            Velora has no accounts, no telemetry and no ads. It connects only to the servers you download from. Browser integration uses native messaging with an approval step,
+            Velora has no accounts, no telemetry and no ads. It connects to the servers you download from, and to GitHub for its helper programs (yt-dlp, ffmpeg, deno) and to look for updates. Browser integration uses native messaging with an approval step,
             and Velora never reads browser cookies. TLS certificates are always verified.
           </div>
         </Card>
@@ -518,10 +528,20 @@ export function SettingsPage() {
         <Row title="Licence" description="MIT License. Third-party licences are listed in the repository.">
           <span className="text-[12.5px] font-semibold">MIT</span>
         </Row>
-        <Row title="Updates" description="Velora doesn't contact any server to check for updates. New versions are published on GitHub Releases.">
-          <Button onClick={() => attempt("Couldn't open the link", () => api.openExternal(`${REPO_URL}/releases`))} disabled={!isTauri}>
-            Releases
-          </Button>
+        <Row title="Updates" description={update ? `Velora ${update.version} is available.` : "New versions are published on GitHub. Nothing is installed until you choose to."}>
+          {update ? (
+            <Button variant="primary" onClick={() => useStore.setState({ updateOpen: true })}>
+              See what's new
+            </Button>
+          ) : (
+            <Button onClick={checkUpdate} disabled={checking}>
+              {checking && <Spinner size={14} />}
+              Check now
+            </Button>
+          )}
+        </Row>
+        <Row title="Check for updates automatically" description="Asks GitHub once a day. Only the usual details of a web request are sent.">
+          <Switch label="Check for updates automatically" checked={settings.checkUpdates} onCheckedChange={(v) => set("checkUpdates", v)} />
         </Row>
         <Row title="Contributors" description="Built by the Velora contributors. Bug reports and pull requests are welcome.">
           <Button onClick={() => attempt("Couldn't open the link", () => api.openExternal(`${REPO_URL}/blob/main/CONTRIBUTING.md`))} disabled={!isTauri}>

@@ -7,6 +7,19 @@
 !macro VELORA_CLOSE_RUNNING
   Push $R8
   Push $R9
+  ; Velora's own updater starts this installer and quits; give it time to finish saving.
+  ${If} $PassiveMode = 1
+    StrCpy $R9 0
+    ${DoWhile} $R9 < 40
+      nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
+      Pop $R8
+      ${If} $R8 <> 0
+        ${ExitDo}
+      ${EndIf}
+      Sleep 250
+      IntOp $R9 $R9 + 1
+    ${Loop}
+  ${EndIf}
   nsis_tauri_utils::FindProcessCurrentUser "${MAINBINARYNAME}.exe"
   Pop $R8
   ${If} $R8 = 0

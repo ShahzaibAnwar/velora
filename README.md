@@ -37,20 +37,26 @@
 - Optional SHA-256 verification.
 - **Video sites and streams** through [yt-dlp](https://github.com/yt-dlp/yt-dlp): YouTube, Vimeo,
   Instagram, TikTok, SoundCloud and more, plus HLS (`.m3u8`) and DASH (`.mpd`) links, with a choice of
-  resolution or audio only. ffmpeg merges separate video and audio. Both are fetched from their
+  resolution, audio only or MP3, subtitles, and a checklist for playlists and channels. ffmpeg merges separate video and audio. Both are fetched from their
   official releases on first use and verified against the published SHA-256 lists.
-- **BitTorrent** magnet links and `.torrent` files (librqbit), with metadata caching and resume.
+- **BitTorrent** magnet links and `.torrent` files (librqbit), with a choice of files, metadata caching and resume.
 - Keeps the PC awake while downloads run.
 
 **Management**
 - Persistent queue with priorities, drag-to-reorder and a maximum number of simultaneous downloads.
+- Select several downloads at once; retry everything that failed.
+- Replace an expired link and continue from the data already on disk.
+- Sleep, shut down or quit when everything has finished.
 - Scheduling: start at a set time, or only run the queue inside a daily time window.
 - Categories with optional per-category folders, duplicate-link and file-name conflict handling.
 - History grouped by day, search, import and export.
 
 **Windows integration**
-- Tray icon, minimise or close to tray, native notifications, taskbar progress.
+- Tray icon, minimise or close to tray, native notifications with Open and Show in folder,
+  taskbar progress.
 - Launch on startup, single instance, native folder pickers, open file / show in Explorer.
+- In-app updates from GitHub Releases, checked against the published SHA-256 and installed only when you
+  ask. The daily check can be switched off.
 - Per-user NSIS installer — no administrator rights needed.
 
 **Browser integration** (`extensions/`)

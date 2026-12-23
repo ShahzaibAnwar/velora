@@ -14,6 +14,7 @@ import {
   Moon,
   PlugZap,
   Settings,
+  Sparkles,
   Sun,
 } from "lucide-react";
 
@@ -96,6 +97,7 @@ export function Sidebar() {
   const activeCount = useStore((s) => Object.keys(s.progress).length);
   const settings = useStore((s) => s.settings);
   const save = useSaveSettings();
+  const update = useStore((s) => s.update);
   const hint = whenDoneHint[useStore((s) => s.whenDone.action)];
 
   const counts = useMemo(() => {
@@ -136,6 +138,15 @@ export function Sidebar() {
         </div>
       </nav>
 
+      {update && (
+        <button
+          onClick={() => useStore.setState({ updateOpen: true })}
+          className="mx-3 flex items-center gap-2 rounded-xl px-3 py-2 text-left text-[12px] font-semibold text-accent transition hover:bg-hover"
+        >
+          <Sparkles size={14} className="shrink-0" />
+          Update to {update.version}
+        </button>
+      )}
       <div className="m-3 rounded-2xl border border-line bg-card p-3">
         <div className="flex items-center gap-2.5">
           <span className={cn("size-2 rounded-full", activeCount > 0 ? "live-dot bg-mint" : "bg-subtle/60")} />
