@@ -32,6 +32,8 @@ export interface DownloadRecord {
   mediaAudio: string | null;
   mediaSubtitles: string | null;
   infoHash: string | null;
+  /** Indexes of the files to download from a torrent; null for all. */
+  torrentFiles: number[] | null;
   finalUrl: string | null;
   fileName: string;
   nameAuto: boolean;
@@ -83,6 +85,7 @@ export interface AddRequest {
   mediaFormat?: string | null;
   mediaAudio?: string | null;
   mediaSubtitles?: string | null;
+  torrentFiles?: number[] | null;
 }
 
 export interface ProbeInfo {
@@ -97,6 +100,15 @@ export interface ProbeInfo {
   lastModified: string | null;
   contentEncoding: string | null;
   category: Category;
+  /** What a torrent contains; `torrentFiles` refers to positions in this list. */
+  files?: { path: string; size: number }[];
+}
+
+/** Whether Windows opens magnet links and .torrent files with Velora. */
+export interface FileTypes {
+  supported: boolean;
+  magnet: boolean;
+  torrent: boolean;
 }
 
 export interface MediaVariant {

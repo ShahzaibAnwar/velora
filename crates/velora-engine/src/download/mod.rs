@@ -3,6 +3,7 @@
 pub mod checkpoint;
 pub mod live;
 pub mod partfile;
+pub mod relink;
 pub mod segment;
 pub mod task;
 

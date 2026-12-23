@@ -1,14 +1,15 @@
 import { useEffect, useState } from "react";
-import { CalendarClock, FileCheck2, Gauge, PenLine, Trash2 } from "lucide-react";
+import { AlertTriangle, CalendarClock, FileCheck2, Gauge, Link2, PenLine, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/feedback";
 import { Field, Input, Segmented } from "@/components/ui/inputs";
 import { Dialog } from "@/components/ui/overlay";
-import { attempt, useDialogs } from "@/lib/actions";
-import { api } from "@/lib/api";
-import { formatSpeed, parseRate } from "@/lib/format";
+import { actions, attempt, useDialogs } from "@/lib/actions";
+import { api, toError } from "@/lib/api";
+import { formatBytes, formatSpeed, parseRate } from "@/lib/format";
 import { toast } from "@/lib/toast";
+import type { ErrorInfo } from "@/types/engine";
 
 function toLocalInput(ms: number) {
   const d = new Date(ms - new Date().getTimezoneOffset() * 60000);
@@ -21,18 +22,31 @@ export function DialogHost() {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+  const [problem, setProblem] = useState<ErrorInfo | null>(null);
   const [limitMode, setLimitMode] = useState<"none" | "custom">("none");
 
   useEffect(() => {
     if (!record || !kind) return;
     setBusy(false);
     setResult(null);
+    setProblem(null);
     if (kind === "rename") setText(record.fileName);
     if (kind === "limit") {
       setLimitMode(record.speedLimit ? "custom" : "none");
       setText(record.speedLimit ? `${Math.round(record.speedLimit / 1024)} KB` : "1 MB");
     }
     if (kind === "schedule") setText(toLocalInput(record.scheduledAt ?? Date.now() + 3600_000));
+    if (kind === "link") {
+      setText("");
+      // The new link was most likely just copied from the site.
+      api
+        .readClipboard()
+        .then((clip) => {
+          const link = clip.trim();
+          if (/^https?:\/\/\S+$/i.test(link) && link !== record.url) setText((t) => t || link);
+        })
+        .catch(() => {});
+    }
     if (kind === "checksum") setText(record.checksum ?? "");
   }, [kind, record]);
 
@@ -67,6 +81,22 @@ export function DialogHost() {
     }
   };
 
+  const submitLink = async (startOver = false) => {
+    if (busy || !text.trim()) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      await api.replaceLink(record.id, text.trim(), startOver);
+      close();
+      toast.success("Link updated", startOver ? "Downloading from the beginning." : record.downloaded ? `Continuing from ${formatBytes(record.downloaded)}.` : undefined);
+      actions.resume(record.id);
+    } catch (e) {
+      setProblem(toError(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const submitChecksum = async () => {
     setBusy(true);
     const actual = await attempt("Couldn't compute the checksum", () => api.verifyChecksum(record.id, text.trim() || null));
@@ -98,6 +128,54 @@ export function DialogHost() {
         <Field label="File name" hint="The file on disk is renamed too. Characters Windows doesn't allow are replaced.">
           <Input autoFocus value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submitRename()} />
         </Field>
+      </Dialog>
+
+      <Dialog
+        open={open("link")}
+        onOpenChange={(o) => !o && close()}
+        title="Update link"
+        description="For links that expired. Get a fresh link for the same file and Velora continues where it stopped."
+        icon={<Link2 size={20} className="mt-0.5 text-accent" />}
+        width={520}
+        footer={
+          <>
+            {problem?.code === "different_file" && (
+              <Button variant="danger" className="mr-auto" onClick={() => submitLink(true)} disabled={busy}>
+                Start over with this link
+              </Button>
+            )}
+            <Button variant="ghost" onClick={close}>Cancel</Button>
+            <Button variant="primary" onClick={() => submitLink()} disabled={busy || !text.trim()}>
+              {busy ? <Spinner size={14} className="text-on-accent" /> : null}
+              Update and continue
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-3">
+          <Field label="New link" hint={record.fileName}>
+            <Input
+              autoFocus
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                setProblem(null);
+              }}
+              onKeyDown={(e) => e.key === "Enter" && submitLink()}
+              placeholder="https://"
+              className="font-mono text-[12px]"
+            />
+          </Field>
+          {problem && (
+            <p className="flex items-start gap-1.5 text-[12px] text-amber" role="alert">
+              <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+              <span>
+                {problem.message}
+                {problem.code === "different_file" && record.downloaded > 0 && ` Starting over deletes the ${formatBytes(record.downloaded)} you have.`}
+              </span>
+            </p>
+          )}
+        </div>
       </Dialog>
 
       <Dialog

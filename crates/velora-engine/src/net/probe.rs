@@ -80,6 +80,7 @@ fn build_info(original: &Url, resp: &Response, size: Option<u64>, resumable: boo
         final_url: final_url.to_string(),
         host: final_url.host_str().unwrap_or_default().to_string(),
         category: categorize(&file_name, mime.as_deref()),
+        files: Vec::new(),
         file_name,
         size,
         mime,

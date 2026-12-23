@@ -9,6 +9,7 @@ import {
   FolderOpen,
   Gauge,
   Info,
+  Link2,
   MoreHorizontal,
   Pause,
   PenLine,
@@ -79,6 +80,7 @@ export function DownloadMenu({ record }: { record: DownloadRecord }) {
               </MenuSubContent>
             </MenuSub>
           )}
+          {!done && !running && record.kind === "http" && <MenuItem icon={<Link2 size={15} />} onSelect={() => openDialog("link", record)}>Update link…</MenuItem>}
           {!done && <MenuItem icon={<Gauge size={15} />} onSelect={() => openDialog("limit", record)}>Speed limit…</MenuItem>}
           {(waiting || failed) && <MenuItem icon={<CalendarClock size={15} />} onSelect={() => openDialog("schedule", record)}>Schedule…</MenuItem>}
           {done && <MenuItem icon={<FileCheck2 size={15} />} onSelect={() => openDialog("checksum", record)}>Verify SHA-256…</MenuItem>}

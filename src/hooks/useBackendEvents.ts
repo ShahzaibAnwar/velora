@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 
-import { api, listen, toError } from "@/lib/api";
+import { api, listen, onFilesDropped, toError } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { EngineEvent } from "@/types/engine";
@@ -35,6 +35,20 @@ export function useBackendEvents(onApproval: (req: ApprovalRequest) => void) {
     sub<ApprovalRequest>("bridge://approval", onApproval);
     sub<null>("app://add", () => useStore.getState().openAdd());
     sub<{ urls: string[] }>("app://urls", ({ urls }) => useStore.getState().openAdd(urls.length === 1 ? { url: urls[0] } : { urls }));
+
+    onFilesDropped(async (paths) => {
+      const torrents = paths.filter((p) => /\.torrent$/i.test(p));
+      if (!torrents.length) return void toast.info("Drop .torrent files here", "Velora can't open other files this way.");
+      const links: string[] = [];
+      for (const path of torrents) {
+        try {
+          links.push(await api.importTorrent(path));
+        } catch (e) {
+          toast.error("Couldn't open the torrent", toError(e).message);
+        }
+      }
+      if (links.length) useStore.getState().openAdd(links.length === 1 ? { url: links[0] } : { urls: links });
+    }).then((u) => (disposed ? u() : unlisten.push(u)));
 
     Promise.all([api.listDownloads(), api.getSettings(), api.getStats()])
       .then(([list, settings, stats]) => {

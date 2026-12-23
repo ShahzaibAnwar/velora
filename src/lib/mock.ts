@@ -45,6 +45,7 @@ function rec(partial: Partial<DownloadRecord> & Pick<DownloadRecord, "fileName" 
     mediaFormat: null,
     mediaAudio: null,
     mediaSubtitles: null,
+    torrentFiles: null,
     infoHash: null,
     finalUrl: partial.url,
     nameAuto: false,
@@ -281,7 +282,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         const url = String(a.url);
         if (/^magnet:/i.test(url)) {
           const name = new URLSearchParams(url.slice(url.indexOf("?") + 1)).get("dn") || "Sample torrent";
-          return { url, finalUrl: url, fileName: name, host: "BitTorrent", size: 2310 * MB, mime: "3 files", resumable: true, etag: null, lastModified: null, contentEncoding: null, category: "video" };
+          return { url, finalUrl: url, fileName: name, host: "BitTorrent", size: 2310 * MB, mime: "3 files", resumable: true, etag: null, lastModified: null, contentEncoding: null, category: "video",
+            files: [{ path: "Episode 1.mkv", size: 1100 * MB }, { path: "Episode 2.mkv", size: 1200 * MB }, { path: "extras/Poster.jpg", size: 10 * MB }] };
         }
         const name = decodeURIComponent(new URL(url).pathname.split("/").pop() || "download");
         return { url, finalUrl: url, fileName: name, host: new URL(url).hostname, size: 734 * MB, mime: "application/octet-stream", resumable: true, etag: '"preview"', lastModified: null, contentEncoding: null, category: categoryOf(name) };
@@ -401,6 +403,13 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       case "unregister_native_messaging":
         nm.browsers.forEach((b) => (b.registered = false));
         return { ...nm };
+      case "file_types_status":
+        return { supported: true, magnet: false, torrent: false };
+      case "replace_link": {
+        if (String(a.url).includes("other") && !a.startOver) throw { code: "different_file", message: "The new link leads to a different file: it has 1.20 GB, this download 734 MB." };
+        update(a.id, (r) => Object.assign(r, { url: a.url, status: "paused", error: null }));
+        return { ...records.get(a.id)! };
+      }
       case "take_browser_adds":
         return browserInbox.splice(0);
       case "browser_add_reviewed":

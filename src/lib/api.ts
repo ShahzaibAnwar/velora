@@ -11,6 +11,7 @@ import type {
   DownloadRecord,
   EngineEvent,
   ErrorInfo,
+  FileTypes,
   NativeMessagingStatus,
   Priority,
   ProbeInfo,
@@ -60,6 +61,8 @@ export const api = {
   pause: (id: string) => invoke<void>("pause_download", { id }),
   resume: (id: string) => invoke<void>("resume_download", { id }),
   enqueue: (ids: string[]) => invoke<number>("enqueue_downloads", { ids }),
+  importTorrent: (path: string) => invoke<string>("import_torrent", { path }),
+  replaceLink: (id: string, url: string, startOver: boolean) => invoke<DownloadRecord>("replace_link", { id, url, startOver }),
   restart: (id: string) => invoke<void>("restart_download", { id }),
   cancel: (id: string) => invoke<void>("cancel_download", { id }),
   remove: (ids: string[]) => invoke<void>("remove_downloads", { ids }),
@@ -86,6 +89,8 @@ export const api = {
   openExternal: (url: string) => invoke<void>("open_external", { url }),
   readClipboard: () => invoke<string>("read_clipboard"),
   setClipboard: (text: string) => invoke<void>("set_clipboard", { text }),
+  fileTypesStatus: () => invoke<FileTypes>("file_types_status"),
+  registerFileTypes: () => invoke<void>("register_file_types"),
   quit: () => invoke<void>("quit_app"),
 
   nativeMessagingStatus: () => invoke<NativeMessagingStatus>("native_messaging_status"),
@@ -124,6 +129,20 @@ export async function pickSaveFile(defaultPath: string): Promise<string | null> 
   if (!isTauri) return null;
   const { save } = await import("@tauri-apps/plugin-dialog");
   return save({ defaultPath, filters: [{ name: "Velora export", extensions: ["json"] }] });
+}
+
+export async function pickTorrentFile(): Promise<string | null> {
+  if (!isTauri) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const res = await open({ multiple: false, filters: [{ name: "Torrent", extensions: ["torrent"] }] });
+  return typeof res === "string" ? res : null;
+}
+
+/** Files dropped on the window. Their paths are only known inside Tauri. */
+export async function onFilesDropped(handler: (paths: string[]) => void): Promise<Unlisten> {
+  if (!isTauri) return () => {};
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  return getCurrentWebview().onDragDropEvent((e) => e.payload.type === "drop" && handler(e.payload.paths));
 }
 
 export async function pickOpenFile(): Promise<string | null> {

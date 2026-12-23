@@ -13,6 +13,7 @@ const base: DownloadRecord = {
   mediaFormat: null,
   mediaAudio: null,
   mediaSubtitles: null,
+  torrentFiles: null,
   infoHash: null,
   finalUrl: null,
   fileName: "big.iso",

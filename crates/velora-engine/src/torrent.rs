@@ -23,14 +23,14 @@ use url::Url;
 
 use crate::category::categorize;
 use crate::download::task::{TaskEnv, TaskOutcome};
-use crate::model::{Category, DownloadRecord, DownloadStatus, ErrorInfo, ProbeInfo};
+use crate::model::{Category, DownloadRecord, DownloadStatus, ErrorInfo, ProbeInfo, TorrentFile};
 use crate::security::{confine, sanitize_file_name, unique_file_name, validate_dest_dir};
 use crate::util::now_ms;
 
 pub const TORRENT_MIME: &str = "application/x-bittorrent";
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(120);
 const TICK: Duration = Duration::from_millis(500);
-const MAX_TORRENT_FILE: usize = 16 * 1024 * 1024;
+pub const MAX_TORRENT_FILE: usize = 16 * 1024 * 1024;
 
 /// A magnet link, or an http(s) link to a `.torrent` file.
 pub fn is_torrent_link(input: &str) -> bool {
@@ -102,6 +102,14 @@ impl TorrentMeta {
     pub fn display_name(&self) -> String {
         sanitize_file_name(self.single_file().unwrap_or(&self.name))
     }
+}
+
+/// The file indexes to download out of `count`: `None` means everything.
+fn selected(wanted: Option<&[usize]>, count: usize) -> Option<Vec<usize>> {
+    let mut v: Vec<usize> = wanted?.iter().copied().filter(|i| *i < count).collect();
+    v.sort_unstable();
+    v.dedup();
+    (!v.is_empty() && v.len() < count).then_some(v)
 }
 
 pub struct TorrentHub {
@@ -196,6 +204,31 @@ impl TorrentHub {
         Ok(meta)
     }
 
+    /// Take in a `.torrent` file from disk: keep its metadata and return the magnet link for it. From
+    /// there on it is like any other magnet link, except that nothing has to be looked up.
+    pub fn import(&self, bytes: &[u8]) -> Result<String, ErrorInfo> {
+        let bad = || ErrorInfo::new("invalid_torrent", "This isn't a valid .torrent file, or it uses BitTorrent v2 only.");
+        if bytes.len() > MAX_TORRENT_FILE {
+            return Err(bad());
+        }
+        let torrent = librqbit::torrent_from_bytes(bytes).map_err(|_| bad())?;
+        let hash = torrent.info_hash.as_string();
+        let path = self.cache_path(&hash).ok_or_else(|| torrent_error("there is no data folder"))?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(torrent_error)?;
+        }
+        std::fs::write(&path, bytes).map_err(torrent_error)?;
+        let encode = |b: &[u8]| percent_encoding::percent_encode(b, percent_encoding::NON_ALPHANUMERIC).to_string();
+        let mut link = format!("magnet:?xt=urn:btih:{hash}");
+        if let Some(name) = torrent.info.data.name.as_ref() {
+            link += &format!("&dn={}", encode(name.as_ref()));
+        }
+        for tracker in torrent.iter_announce().take(20) {
+            link += &format!("&tr={}", encode(tracker.as_ref()));
+        }
+        parse_torrent_link(&link)
+    }
+
     pub async fn probe(&self, link: &str) -> Result<ProbeInfo, ErrorInfo> {
         let meta = self.metadata(link).await?;
         let count = meta.files.len();
@@ -211,6 +244,7 @@ impl TorrentHub {
             last_modified: None,
             content_encoding: None,
             category: meta.category(),
+            files: meta.files.iter().map(|(path, size)| TorrentFile { path: path.clone(), size: *size }).collect(),
         })
     }
 }
@@ -310,13 +344,15 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
         });
         rec = env.hooks.record(&env.id).ok_or_else(|| Some(ErrorInfo::new("internal", "The download record is missing.")))?;
     }
+    let only_files = selected(rec.torrent_files.as_deref(), meta.files.len());
+    let wanted = only_files.as_ref().map_or(meta.total, |v| v.iter().map(|i| meta.files[*i].1).sum());
     let output = output_folder(&meta, &rec);
     tokio::fs::create_dir_all(&output)
         .await
         .map_err(|e| Some(ErrorInfo::new("io", format!("Couldn't create the download folder: {e}"))))?;
     env.hooks.update(&env.id, &mut |r| {
         r.status = DownloadStatus::Downloading;
-        r.total_size = Some(meta.total);
+        r.total_size = Some(wanted);
         r.mime = Some(TORRENT_MIME.into());
         r.resumable = true;
         r.restart_pending = false;
@@ -326,11 +362,16 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
 
     let opts = AddTorrentOptions {
         output_folder: Some(output.to_string_lossy().into_owned()),
+        only_files,
         // Needed to continue from files already on disk; the folder is Velora's own.
         overwrite: true,
         ratelimits: LimitsConfig { download_bps: bps(rec.speed_limit.unwrap_or(0)), upload_bps: None },
         ..Default::default()
     };
+    // librqbit enforces the limit; it covers all torrents together, like the global setting does.
+    // Set before the torrent starts, or a fast one gets a head start.
+    let mut applied = env.global_limit.rate();
+    session.ratelimits.set_download_bps(bps(applied));
     let resp = cancellable(env, async {
         session.add_torrent(AddTorrent::from_bytes(meta.bytes.clone()), Some(opts)).await.map_err(torrent_error)
     })
@@ -342,21 +383,19 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
     }
 
     env.live.set_single(true);
-    env.live.set_total(Some(meta.total));
+    env.live.set_total(Some(wanted));
     let mut last = None::<u64>;
-    let mut applied = None::<u64>;
     let mut tick = tokio::time::interval(TICK);
     let outcome = loop {
         tokio::select! {
             _ = env.cancel.cancelled() => break Err(None),
             _ = tick.tick() => {}
         }
-        // librqbit enforces the limit; it covers all torrents together, like the global setting does.
-        // It can change while downloading (settings, scheduled limit).
+        // The limit can change while downloading (settings, scheduled limit).
         let global = env.global_limit.rate();
-        if applied != Some(global) {
+        if applied != global {
             session.ratelimits.set_download_bps(bps(global));
-            applied = Some(global);
+            applied = global;
         }
         let st = handle.stats();
         if let Some(e) = &st.error {
@@ -370,8 +409,9 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
             env.global_limit.spend(received as usize);
         }
         last = Some(done);
-        env.live.set_total(Some(st.total_bytes));
-        env.live.set_single_bytes(done);
+        // librqbit counts whole pieces, which can reach into files that weren't chosen.
+        let shown = if st.total_bytes == wanted { done } else { (done as u128 * wanted as u128 / st.total_bytes.max(1) as u128) as u64 };
+        env.live.set_single_bytes(shown);
         let peers = st
             .live
             .as_ref()
@@ -379,9 +419,9 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
             .and_then(|v| v.get("live").and_then(serde_json::Value::as_u64))
             .unwrap_or(0);
         env.live.set_connections(peers as u32);
-        env.hooks.set_progress(&env.id, done);
+        env.hooks.set_progress(&env.id, shown);
         if st.finished {
-            break Ok(st.total_bytes);
+            break Ok(wanted);
         }
     };
     env.live.set_connections(0);
@@ -422,6 +462,34 @@ mod tests {
             total: files.iter().map(|(_, l)| l).sum(),
             bytes: Bytes::new(),
         }
+    }
+
+    #[test]
+    fn file_selection() {
+        assert_eq!(selected(None, 3), None);
+        assert_eq!(selected(Some(&[2, 0, 2, 9]), 3), Some(vec![0, 2]));
+        assert_eq!(selected(Some(&[0, 1, 2]), 3), None, "all of them is no selection");
+        assert_eq!(selected(Some(&[7]), 3), None);
+    }
+
+    /// Opening a .torrent file gives a magnet link whose contents are known without any network.
+    #[tokio::test]
+    async fn torrent_files_are_taken_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = dir.path().join("Holiday 2026");
+        std::fs::create_dir_all(content.join("extras")).unwrap();
+        std::fs::write(content.join("film.mkv"), vec![1u8; 40_000]).unwrap();
+        std::fs::write(content.join("extras/notes.txt"), vec![2u8; 1_000]).unwrap();
+        let made = librqbit::create_torrent(&content, Default::default(), &librqbit::spawn_utils::BlockingSpawner::new(1)).await.unwrap();
+        let hub = TorrentHub::new(Some(dir.path().join("torrents")), dir.path().to_path_buf());
+        let link = hub.import(&made.as_bytes().unwrap()).unwrap();
+        assert!(is_torrent_link(&link) && link.contains("&dn=Holiday%202026"), "{link}");
+        let info = hub.probe(&link).await.unwrap();
+        assert_eq!((info.file_name.as_str(), info.size), ("Holiday 2026", Some(41_000)));
+        let mut files: Vec<_> = info.files.iter().map(|f| (f.path.as_str(), f.size)).collect();
+        files.sort();
+        assert_eq!(files, [("extras/notes.txt", 1_000), ("film.mkv", 40_000)]);
+        assert_eq!(hub.import(b"not a torrent").unwrap_err().code, "invalid_torrent");
     }
 
     #[test]

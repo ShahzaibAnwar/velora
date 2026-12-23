@@ -78,6 +78,20 @@ pub fn open_external(app: AppHandle, url: String) -> CmdResult<()> {
     app.opener().open_url(url, None::<&str>).map_err(|e| ErrorInfo::new("open", e.to_string()))
 }
 
+#[tauri::command]
+pub fn file_types_status() -> crate::system::file_types::FileTypes {
+    crate::system::file_types::status()
+}
+
+/// Register Velora for magnet links and .torrent files, then let the user pick it in Windows Settings.
+#[tauri::command]
+pub fn register_file_types(app: AppHandle) -> CmdResult<()> {
+    crate::system::file_types::register()?;
+    app.opener()
+        .open_url("ms-settings:defaultapps?registeredAppUser=Velora", None::<&str>)
+        .map_err(|e| ErrorInfo::new("open", format!("Velora is registered, but Windows Settings didn't open: {e}")))
+}
+
 /// Read text from the clipboard for the "Paste link" action (always user-initiated).
 #[tauri::command]
 pub fn read_clipboard(app: AppHandle) -> String {

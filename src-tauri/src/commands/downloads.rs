@@ -66,6 +66,19 @@ pub fn resume_download(state: State<'_, AppState>, id: String) -> CmdResult<()> 
     state.engine.resume(&id)
 }
 
+/// Take in a `.torrent` file the user opened or dropped; returns the magnet link to add.
+#[tauri::command]
+pub fn import_torrent(state: State<'_, AppState>, path: String) -> CmdResult<String> {
+    state.engine.import_torrent(std::path::Path::new(&path))
+}
+
+/// Give an unfinished download a new link for the same file.
+#[tauri::command]
+pub async fn replace_link(state: State<'_, AppState>, id: String, url: String, start_over: bool) -> CmdResult<DownloadRecord> {
+    let engine = state.engine.clone();
+    engine.replace_link(&id, &url, start_over).await
+}
+
 /// Start or retry several downloads through the queue. Returns how many were queued.
 #[tauri::command]
 pub fn enqueue_downloads(state: State<'_, AppState>, ids: Vec<String>) -> usize {

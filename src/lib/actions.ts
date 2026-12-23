@@ -100,7 +100,7 @@ export const bulk = {
     forEach(records, "Deleted", "Couldn't delete", (r) => (r.status === "completed" ? api.deleteFile(r.id) : api.remove([r.id]))),
 };
 
-export type DialogKind = "rename" | "delete" | "limit" | "schedule" | "checksum" | "remove";
+export type DialogKind = "rename" | "delete" | "limit" | "schedule" | "checksum" | "remove" | "link";
 
 interface DialogState {
   kind: DialogKind | null;

@@ -6,16 +6,16 @@ import { Button, Kbd } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/feedback";
 import { Field, Input, Segmented, Select, Switch, Textarea } from "@/components/ui/inputs";
 import { Dialog, Tooltip } from "@/components/ui/overlay";
-import { api, pickFolder, toError } from "@/lib/api";
+import { api, isTauri, pickFolder, pickTorrentFile, toError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { CATEGORIES, FileIcon, categoryMeta } from "@/lib/fileTypes";
 import { formatBytes, formatSpeed, hostOf, parseRate } from "@/lib/format";
-import { PLAYLIST_QUALITIES, folderName, formatFor, preferredSubtitles, preferredVariant, qualityOf } from "@/lib/media";
+import { PLAYLIST_QUALITIES, folderName, formatDuration, formatFor, preferredSubtitles, preferredVariant, qualityOf } from "@/lib/media";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { AddCheck, AddRequest, Category, Priority, ProbeInfo, ResolvedMedia, StartMode, ToolSetup } from "@/types/engine";
 
-import { PlaylistPicker } from "./PlaylistPicker";
+import { Checklist } from "./Checklist";
 
 type Probe = { state: "idle" } | { state: "loading" } | { state: "ok"; info: ProbeInfo } | { state: "error"; message: string };
 type Media = { state: "idle" } | { state: "loading" } | { state: "none" } | { state: "ok"; media: ResolvedMedia } | { state: "error"; message: string };
@@ -85,6 +85,8 @@ export function AddDownloadDialog() {
   const [quality, setQuality] = useState("best");
   const [ownFolder, setOwnFolder] = useState(true);
   const [numbered, setNumbered] = useState(false);
+  // Indexes of the chosen files of a torrent.
+  const [torrentFiles, setTorrentFiles] = useState<Set<string>>(new Set());
   // yt-dlp/ffmpeg being fetched on first use, shown instead of "Checking server".
   const [setup, setSetup] = useState<ToolSetup | null>(null);
 
@@ -190,6 +192,10 @@ export function AddDownloadDialog() {
     };
   }, [media.state]);
 
+  useEffect(() => {
+    if (probe.state === "ok") setTorrentFiles(new Set(probe.info.files?.map((_, i) => String(i))));
+  }, [probe]);
+
   // Step 2: inspect the file that will actually be downloaded.
   useEffect(() => {
     if (!open || !target || media.state === "idle" || media.state === "loading") {
@@ -249,6 +255,8 @@ export function AddDownloadDialog() {
   };
 
   const info = probe.state === "ok" ? probe.info : null;
+  const files = info?.files && info.files.length > 1 ? info.files : null;
+  const chosenSize = files ? files.reduce((sum, f, i) => (torrentFiles.has(String(i)) ? sum + f.size : sum), 0) : (info?.size ?? null);
   const effectiveCategory: Category = category === "auto" ? (info?.category ?? "other") : category;
   const startMode = (): StartMode =>
     when === "now" ? { mode: "now" } : when === "queue" ? { mode: "queue" } : { mode: "schedule", at: new Date(scheduleAt).getTime() };
@@ -267,6 +275,7 @@ export function AddDownloadDialog() {
     mediaFormat: single ? (chosen?.format ?? null) : null,
     mediaAudio: single ? (chosen?.audioFormat ?? null) : null,
     mediaSubtitles: single && chosen?.format && !chosen.mime.startsWith("audio/") ? subtitles || null : null,
+    torrentFiles: single && files && torrentFiles.size < files.length ? [...torrentFiles].map(Number) : null,
     ...extra,
   });
 
@@ -291,7 +300,7 @@ export function AddDownloadDialog() {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [target, targetReferrer, single, fileName, destDir, category, priority, connections, when, scheduleAt, checksum, limit, referrer, effectiveCategory, chosen],
+    [target, targetReferrer, single, fileName, destDir, category, priority, connections, when, scheduleAt, checksum, limit, referrer, effectiveCategory, chosen, torrentFiles],
   );
 
   /** Offer the same choice for the next video. */
@@ -414,6 +423,15 @@ export function AddDownloadDialog() {
     setStep({ kind: "conflict", check });
   };
 
+  const openTorrent = async () => {
+    try {
+      const path = await pickTorrentFile();
+      if (path) setText(await api.importTorrent(path));
+    } catch (e) {
+      toast.error("Couldn't open the torrent", toError(e).message);
+    }
+  };
+
   const browse = async () => {
     const dir = await pickFolder(destDir || settings?.defaultDir);
     if (dir) setDestDir(dir);
@@ -455,7 +473,7 @@ export function AddDownloadDialog() {
             <Button variant="ghost" onClick={() => close()}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={submit} disabled={busy || urls.length === 0 || (playlist != null && picked.size === 0)} data-testid="add-submit">
+            <Button variant="primary" onClick={submit} disabled={busy || urls.length === 0 || (playlist != null && picked.size === 0) || (files != null && torrentFiles.size === 0)} data-testid="add-submit">
               {busy && <Spinner size={14} className="text-on-accent" />}
               {when === "schedule" ? "Schedule" : playlist ? `Download ${picked.size}` : when === "now" ? "Download" : "Add to queue"}
             </Button>
@@ -514,7 +532,23 @@ export function AddDownloadDialog() {
 
         {step.kind === "form" && (
           <>
-            <Field label="Download link" hint={batch ? "One download is created for each link." : "Paste one or more links. Press Ctrl+Enter to add."}>
+            <Field
+              label="Download link"
+              hint={
+                batch ? (
+                  "One download is created for each link."
+                ) : (
+                  <>
+                    Paste one or more links. Press Ctrl+Enter to add.
+                    {!single && isTauri && (
+                      <button type="button" onClick={openTorrent} className="ml-2 font-semibold text-accent hover:underline">
+                        Open a .torrent file
+                      </button>
+                    )}
+                  </>
+                )
+              }
+            >
               <Textarea
                 autoFocus
                 value={text}
@@ -553,7 +587,7 @@ export function AddDownloadDialog() {
                           {info && (
                             <>
                               <span className="text-subtle">·</span>
-                              <span className="tabular">{info.size != null ? formatBytes(info.size) : "Size unknown"}</span>
+                              <span className="tabular">{chosenSize != null ? formatBytes(chosenSize) : "Size unknown"}</span>
                               {info.mime && (
                                 <>
                                   <span className="text-subtle">·</span>
@@ -580,7 +614,12 @@ export function AddDownloadDialog() {
                 </div>
                 {playlist && (
                   <div className="mt-3 grid gap-3 border-t border-line pt-3">
-                    <PlaylistPicker entries={playlist.entries} have={have} picked={picked} onChange={setPicked} />
+                    <Checklist
+                      label="Videos"
+                      items={playlist.entries.map((e) => ({ id: e.url, title: e.title, detail: formatDuration(e.durationSecs), note: have.has(e.url) ? "In your list" : undefined }))}
+                      picked={picked}
+                      onChange={setPicked}
+                    />
                     <div className="flex flex-wrap items-center gap-x-5 gap-y-2.5">
                       <label className="flex items-center gap-2 text-[12px] font-semibold text-muted">
                         Quality
@@ -593,6 +632,11 @@ export function AddDownloadDialog() {
                         <Switch label="Number the files" checked={numbered} onCheckedChange={setNumbered} /> Number files
                       </span>
                     </div>
+                  </div>
+                )}
+                {files && (
+                  <div className="mt-3 border-t border-line pt-3">
+                    <Checklist label="Files" items={files.map((f, i) => ({ id: String(i), title: f.path, detail: formatBytes(f.size) }))} picked={torrentFiles} onChange={setTorrentFiles} />
                   </div>
                 )}
                 {resolved && !playlist && (

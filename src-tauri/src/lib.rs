@@ -65,24 +65,38 @@ pub fn request_quit(app: &AppHandle) {
     });
 }
 
-fn urls_from_args(args: &[String]) -> Vec<String> {
+/// Links passed on the command line. A `.torrent` file opened from Explorer becomes its magnet link.
+fn urls_from_args(app: &AppHandle, args: &[String]) -> Vec<String> {
     args.iter()
         .skip(1)
-        .filter(|a| a.starts_with("http://") || a.starts_with("https://") || a.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:")))
-        .cloned()
+        .filter_map(|a| {
+            if a.starts_with("http://") || a.starts_with("https://") || a.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:")) {
+                return Some(a.clone());
+            }
+            let path = std::path::Path::new(a);
+            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent")) || !path.is_absolute() {
+                return None;
+            }
+            match app.state::<AppState>().engine.import_torrent(path) {
+                Ok(link) => Some(link),
+                Err(e) => {
+                    events::notify(app, "Couldn't open the torrent", &e.message);
+                    None
+                }
+            }
+        })
         .collect()
 }
 
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     let launched_minimized = args.iter().any(|a| a == "--minimized");
-    let initial_urls = urls_from_args(&args);
     system::window_icon::set_app_user_model_id(bridge::protocol::APP_IDENTIFIER);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             show_main_window(app);
-            let urls = urls_from_args(&argv);
+            let urls = urls_from_args(app, &argv);
             if !urls.is_empty() {
                 let _ = app.emit("app://urls", UrlArgs { urls });
             }
@@ -150,8 +164,8 @@ pub fn run() {
             if !(launched_minimized || settings.start_minimized) {
                 show_main_window(&handle);
             }
-            if !initial_urls.is_empty() {
-                let urls = initial_urls.clone();
+            let urls = urls_from_args(&handle, &args);
+            if !urls.is_empty() {
                 let h = handle.clone();
                 // Give the UI a moment to subscribe before delivering URLs passed on the command line.
                 tauri::async_runtime::spawn(async move {
@@ -202,6 +216,8 @@ pub fn run() {
             commands::downloads::pause_download,
             commands::downloads::resume_download,
             commands::downloads::enqueue_downloads,
+            commands::downloads::import_torrent,
+            commands::downloads::replace_link,
             commands::downloads::restart_download,
             commands::downloads::cancel_download,
             commands::downloads::remove_downloads,
@@ -232,6 +248,8 @@ pub fn run() {
             commands::browser::native_messaging_status,
             commands::browser::register_native_messaging,
             commands::browser::unregister_native_messaging,
+            commands::app::file_types_status,
+            commands::app::register_file_types,
             commands::browser::bridge_decide,
             commands::browser::take_browser_adds,
             commands::browser::browser_add_reviewed,

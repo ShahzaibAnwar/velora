@@ -3,6 +3,7 @@
 //! Lock order (never acquire in the opposite direction): `running` → `records`.
 
 use std::collections::{HashMap, VecDeque};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -18,6 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::category::categorize;
 use crate::download::checkpoint;
 use crate::download::live::LiveState;
+use crate::download::relink;
 use crate::download::task::{self, sha256_file, TaskEnv, TaskHooks, TaskOutcome};
 use crate::download::WriteFault;
 use crate::media::ytdlp;
@@ -388,6 +390,61 @@ impl Engine {
         });
     }
 
+    /// Take in a `.torrent` file from disk and return the magnet link to add.
+    pub fn import_torrent(&self, path: &Path) -> Result<String, ErrorInfo> {
+        // The size is checked by `import`; don't load a huge file just to refuse it.
+        let read = || {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)?.take(crate::torrent::MAX_TORRENT_FILE as u64 + 1).read_to_end(&mut bytes)?;
+            Ok::<_, std::io::Error>(bytes)
+        };
+        let bytes = read().map_err(|e| ErrorInfo::new("io", format!("Couldn't read the torrent file: {e}")))?;
+        self.inner.torrents.import(&bytes)
+    }
+
+    /// Point an unfinished download at a new link for the same file and keep what is on disk. The new
+    /// link must lead to a file of the same size whose data matches a sample of what was downloaded.
+    /// With `start_over`, the link is taken as it is and partial data is discarded.
+    pub async fn replace_link(&self, id: &str, new_url: &str, start_over: bool) -> Result<DownloadRecord, ErrorInfo> {
+        let rec = self.get(id).ok_or_else(not_found)?;
+        if rec.kind != DownloadKind::Http || rec.status == DownloadStatus::Completed {
+            return Err(ErrorInfo::new("invalid_state", "Only unfinished file downloads can get a new link."));
+        }
+        let url = parse_download_url(new_url)?;
+        if self.inner.running.lock().unwrap().contains_key(id) {
+            return Err(ErrorInfo::new("invalid_state", "Pause the download before changing its link."));
+        }
+        self.inner.reclaim_name(id);
+        let rec = self.get(id).unwrap_or(rec);
+        let client = self.inner.client.read().unwrap().clone();
+        let timeout = Duration::from_secs(self.settings().read_timeout_secs);
+        let info = relink::check(&client, &rec, &url, timeout, start_over).await?;
+        if self.inner.running.lock().unwrap().contains_key(id) {
+            return Err(ErrorInfo::new("invalid_state", "The download started in the meantime. Pause it and try again."));
+        }
+        if start_over {
+            self.inner.discard_partial(&rec);
+        } else {
+            relink::adopt(&rec, &info)?;
+        }
+        self.inner.update(id, &mut |r| {
+            r.url = url.to_string();
+            r.final_url = Some(info.final_url.clone());
+            r.etag = info.etag.clone();
+            r.last_modified = info.last_modified.clone();
+            r.total_size = info.size;
+            r.resumable = info.resumable;
+            r.error = None;
+            r.auto_retries = 0;
+            r.scheduled_at = None;
+            r.status = DownloadStatus::Paused;
+            if start_over {
+                r.downloaded = 0;
+            }
+        });
+        self.get(id).ok_or_else(not_found)
+    }
+
     /// Check a prospective download for duplicates and name conflicts without adding it.
     pub fn check_add(
         &self,
@@ -511,6 +568,7 @@ impl Engine {
             media_subtitles: req.media_subtitles.filter(|t| kind == DownloadKind::Media && ytdlp::is_subtitle_id(t)),
             media_format,
             info_hash: None,
+            torrent_files: req.torrent_files.filter(|f| is_torrent && !f.is_empty()),
             final_url: None,
             file_name: name,
             name_auto: given.is_none(),
@@ -971,6 +1029,7 @@ impl Engine {
                     media_subtitles: item.media_subtitles,
                     media_format: item.media_format,
                     info_hash: None,
+                    torrent_files: None,
                     final_url: None,
                     file_name: name,
                     name_auto: false,

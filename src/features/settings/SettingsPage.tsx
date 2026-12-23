@@ -26,7 +26,7 @@ import { CATEGORIES, categoryMeta } from "@/lib/fileTypes";
 import { formatSpeed, parseRate } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
-import type { AppInfo, Settings, TimeWindow } from "@/types/engine";
+import type { AppInfo, FileTypes, Settings, TimeWindow } from "@/types/engine";
 import { isFinished } from "@/types/engine";
 
 import { useSaveSettings } from "./useSaveSettings";
@@ -169,9 +169,15 @@ export function SettingsPage() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   // "Manual" was chosen but there is no address to save yet.
   const [proxyPending, setProxyPending] = useState(false);
+  const [fileTypes, setFileTypes] = useState<FileTypes | null>(null);
 
   useEffect(() => {
     api.appInfo().then(setInfo).catch(() => {});
+    // The default app is chosen in Windows Settings, so look again when the user comes back.
+    const check = () => api.fileTypesStatus().then(setFileTypes).catch(() => {});
+    check();
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
   }, []);
 
   if (!settings) return null;
@@ -204,6 +210,22 @@ export function SettingsPage() {
             <Switch label="Notify on failure" checked={settings.notifyOnFailure} onCheckedChange={(v) => set("notifyOnFailure", v)} />
           </Row>
         </Card>
+        {fileTypes?.supported && (
+          <Card title="Torrents">
+            <Row
+              title="Open magnet links and .torrent files with Velora"
+              description={
+                fileTypes.magnet && fileTypes.torrent
+                  ? "Velora is the default app for both."
+                  : fileTypes.magnet || fileTypes.torrent
+                    ? `Velora opens ${fileTypes.magnet ? "magnet links" : ".torrent files"}. Choose it for ${fileTypes.magnet ? ".torrent files" : "magnet links"} too in Windows Settings.`
+                    : "Adds Velora to the list of apps Windows offers. You then choose it in Windows Settings."
+              }
+            >
+              <Button onClick={() => attempt("Couldn't set up torrents", () => api.registerFileTypes())}>{fileTypes.magnet && fileTypes.torrent ? "Change" : "Set up"}</Button>
+            </Row>
+          </Card>
+        )}
         <Card title="Language">
           <Row title="Display language" description="More languages are welcome as contributions on GitHub.">
             <Select value={settings.language} onValueChange={(v) => set("language", v)} className="w-40" options={[{ value: "en", label: "English" }]} />

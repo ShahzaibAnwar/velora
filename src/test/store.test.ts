@@ -11,6 +11,7 @@ function record(partial: Partial<DownloadRecord>): DownloadRecord {
     mediaFormat: null,
     mediaAudio: null,
     mediaSubtitles: null,
+    torrentFiles: null,
     infoHash: null,
     finalUrl: null,
     fileName: "a.zip",

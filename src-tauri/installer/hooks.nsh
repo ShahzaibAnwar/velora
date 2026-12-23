@@ -41,6 +41,18 @@
   !insertmacro VELORA_CLOSE_RUNNING
 !macroend
 
+; Remove what "Open magnet links with Velora" registered. An update keeps it.
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+    DeleteRegKey HKCU "Software\Classes\Velora.Torrent"
+    DeleteRegKey HKCU "Software\Classes\Velora.Magnet"
+    DeleteRegValue HKCU "Software\Classes\.torrent\OpenWithProgids" "Velora.Torrent"
+    DeleteRegKey HKCU "Software\Velora\Capabilities"
+    DeleteRegKey /ifempty HKCU "Software\Velora"
+    DeleteRegValue HKCU "Software\RegisteredApplications" "Velora"
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro VELORA_CLOSE_RUNNING
 !macroend

@@ -154,6 +154,9 @@ pub struct DownloadRecord {
     /// For torrents, set once Velora has chosen where the files go (`dest_dir/file_name`).
     #[serde(default)]
     pub info_hash: Option<String>,
+    /// Indexes of the files to download from a torrent; `None` for all.
+    #[serde(default)]
+    pub torrent_files: Option<Vec<usize>>,
     /// The URL after redirects, from the most recent probe.
     #[serde(default)]
     pub final_url: Option<String>,
@@ -274,6 +277,8 @@ pub struct AddRequest {
     pub media_audio: Option<String>,
     #[serde(default)]
     pub media_subtitles: Option<String>,
+    #[serde(default)]
+    pub torrent_files: Option<Vec<usize>>,
 }
 
 /// What the server told us about a URL.
@@ -293,6 +298,17 @@ pub struct ProbeInfo {
     /// Non-identity `Content-Encoding`, which disables ranges.
     pub content_encoding: Option<String>,
     pub category: Category,
+    /// What a torrent contains, in the order its file indexes refer to. Empty for anything else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<TorrentFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentFile {
+    /// Path inside the torrent, `/`-separated.
+    pub path: String,
+    pub size: u64,
 }
 
 /// Result of checking a prospective download for duplicates and name conflicts.
