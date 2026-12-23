@@ -24,9 +24,14 @@ export function useBackendEvents(onApproval: (req: ApprovalRequest) => void) {
       const name = decodeURIComponent(url.split("?")[0].split("/").pop() || url);
       toast.info("Download link copied", name, { label: "Download with Velora", run: () => useStore.getState().openAdd({ url }) });
     });
-    sub<{ url: string; referrer?: string | null; filename?: string | null }>("bridge://add", (p) =>
-      useStore.getState().openAdd({ url: p.url, referrer: p.referrer ?? null, fileName: p.filename ?? null }),
-    );
+    // The event only says something is waiting; links sent before this window was ready are picked up
+    // by the first call.
+    const takeBrowserAdds = () =>
+      api
+        .takeBrowserAdds()
+        .then((adds) => adds.forEach((a) => useStore.getState().openAdd({ url: a.url, referrer: a.referrer, fileName: a.filename, browserId: a.id })))
+        .catch(() => {});
+    sub<null>("bridge://add", takeBrowserAdds).then(takeBrowserAdds);
     sub<ApprovalRequest>("bridge://approval", onApproval);
     sub<null>("app://add", () => useStore.getState().openAdd());
     sub<{ urls: string[] }>("app://urls", ({ urls }) => useStore.getState().openAdd(urls.length === 1 ? { url: urls[0] } : { urls }));

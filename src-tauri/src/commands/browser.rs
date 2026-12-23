@@ -37,6 +37,27 @@ pub fn bridge_decide(state: State<'_, AppState>, origin: String, allow: bool) ->
     Ok(())
 }
 
+/// Links the browser sent for review since the last call.
+#[tauri::command]
+pub fn take_browser_adds(state: State<'_, AppState>) -> Vec<serde_json::Value> {
+    #[cfg(windows)]
+    return state.bridge.take_inbox().iter().filter_map(|a| serde_json::to_value(a).ok()).collect();
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        Vec::new()
+    }
+}
+
+/// The user added or declined a link from the browser; its own copy is cancelled or resumed.
+#[tauri::command]
+pub fn browser_add_reviewed(state: State<'_, AppState>, id: String, added: bool) {
+    #[cfg(windows)]
+    state.bridge.reviewed(&id, added);
+    #[cfg(not(windows))]
+    let _ = (state, id, added);
+}
+
 #[tauri::command]
 pub fn revoke_origin(state: State<'_, AppState>, origin: String) -> CmdResult<()> {
     let mut s = state.engine.settings();

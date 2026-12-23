@@ -19,7 +19,15 @@ use crate::state::AppState;
 pub struct BridgeState {
     token: String,
     pending: Mutex<HashMap<String, Vec<oneshot::Sender<bool>>>>,
+    /// Links sent for review that the window hasn't picked up yet. Kept here rather than in the event,
+    /// because the browser may have just started Velora and the window isn't listening yet.
+    inbox: Mutex<Vec<BrowserAdd>>,
+    /// Browser downloads on hold until the user adds or declines them, by [`BrowserAdd::id`].
+    on_hold: Mutex<HashMap<String, oneshot::Sender<bool>>>,
 }
+
+/// How long a browser download stays paused waiting for the user.
+const REVIEW_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +39,7 @@ pub struct ApprovalRequest {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserAdd {
+    pub id: String,
     pub url: String,
     pub referrer: Option<String>,
     pub filename: Option<String>,
@@ -56,7 +65,31 @@ impl BridgeState {
                 token
             }
         };
-        Ok(Self { token, pending: Mutex::new(HashMap::new()) })
+        Ok(Self::with_token(token))
+    }
+
+    fn with_token(token: String) -> Self {
+        Self { token, pending: Default::default(), inbox: Default::default(), on_hold: Default::default() }
+    }
+
+    /// Queue a link for the Add dialog. The receiver resolves once the user has decided.
+    fn review(&self, add: BrowserAdd) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel();
+        self.on_hold.lock().unwrap().insert(add.id.clone(), tx);
+        self.inbox.lock().unwrap().push(add);
+        rx
+    }
+
+    /// Hand the waiting links to the window.
+    pub fn take_inbox(&self) -> Vec<BrowserAdd> {
+        std::mem::take(&mut *self.inbox.lock().unwrap())
+    }
+
+    /// The user added (`true`) or declined the link `id`.
+    pub fn reviewed(&self, id: &str, added: bool) {
+        if let Some(tx) = self.on_hold.lock().unwrap().remove(id) {
+            let _ = tx.send(added);
+        }
     }
 
     /// Resolve every request waiting on `origin`.
@@ -140,7 +173,9 @@ async fn process(req: BridgeRequest, app: &AppHandle, state: &BridgeState) -> Br
         ExtensionMessage::Status => {
             BridgeResponse { ok: true, version, approved: Some(approved), active: Some(engine.stats().active), ..Default::default() }
         }
-        ExtensionMessage::Add { url, referrer, filename, page_title, .. } => {
+        ExtensionMessage::Add { url, referrer, filename, page_title, source } => {
+            // The browser is already downloading this file and gives up its copy when we say `ok`.
+            let handoff = source.as_deref() == Some("handoff");
             if !approved && !request_approval(app, state, &req.origin).await {
                 return BridgeResponse::error(
                     "Velora didn't allow this browser extension. You can approve it in Velora's Browser Integration page.",
@@ -155,8 +190,17 @@ async fn process(req: BridgeRequest, app: &AppHandle, state: &BridgeState) -> Br
                 return BridgeResponse::error(e.message);
             }
             if engine.settings().show_add_dialog_for_browser {
+                let id = format!("{:016x}", rand::random::<u64>());
+                let decision = state.review(BrowserAdd { id: id.clone(), url, referrer, filename, page_title });
                 crate::show_main_window(app);
-                let _ = app.emit("bridge://add", BrowserAdd { url, referrer, filename, page_title });
+                let _ = app.emit("bridge://add", ());
+                if handoff {
+                    let added = matches!(tokio::time::timeout(REVIEW_TIMEOUT, decision).await, Ok(Ok(true)));
+                    state.reviewed(&id, added);
+                    if !added {
+                        return BridgeResponse::error("declined");
+                    }
+                }
                 BridgeResponse { ok: true, version, ..Default::default() }
             } else {
                 // A page with a media resolver (an X post, a video site…) downloads its best video,
@@ -169,10 +213,13 @@ async fn process(req: BridgeRequest, app: &AppHandle, state: &BridgeState) -> Br
                     Ok(None) => {
                         // Never silently save a web page when the browser meant to send a file.
                         if !velora_engine::torrent::is_torrent_link(&url) {
-                            if let Ok(info) = engine.probe(&url, referrer.as_deref()).await {
-                                if info.mime.as_deref().is_some_and(|m| m.to_ascii_lowercase().starts_with("text/html")) {
+                            match engine.probe(&url, referrer.as_deref()).await {
+                                Ok(info) if info.mime.as_deref().is_some_and(|m| m.to_ascii_lowercase().starts_with("text/html")) => {
                                     return BridgeResponse::error("That link opens a web page, not a downloadable file.");
                                 }
+                                // The browser can get this file (it may be signed in) and Velora can't.
+                                Err(e) if handoff => return BridgeResponse::error(e.message),
+                                _ => {}
                             }
                         }
                         (url, referrer, filename, None)
@@ -196,4 +243,38 @@ async fn request_approval(app: &AppHandle, state: &BridgeState, origin: &str) ->
     crate::show_main_window(app);
     let _ = app.emit("bridge://approval", ApprovalRequest { origin: origin.to_string(), browser: browser_label(origin) });
     matches!(tokio::time::timeout(Duration::from_secs(120), rx).await, Ok(Ok(true)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add(id: &str) -> BrowserAdd {
+        BrowserAdd { id: id.into(), url: format!("https://e.com/{id}.zip"), referrer: None, filename: None, page_title: None }
+    }
+
+    #[test]
+    fn links_wait_for_the_window_and_for_an_answer() {
+        let state = BridgeState::with_token("t".into());
+        let (mut a, mut b) = (state.review(add("a")), state.review(add("b")));
+        // Both sent before the window was ready: neither is lost, and each is handed over once.
+        assert_eq!(state.take_inbox().iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert!(state.take_inbox().is_empty());
+        // Nothing is accepted just because the window has seen it.
+        assert!(a.try_recv().is_err() && b.try_recv().is_err());
+        state.reviewed("a", false);
+        state.reviewed("b", true);
+        assert_eq!((a.try_recv(), b.try_recv()), (Ok(false), Ok(true)));
+        state.reviewed("b", false);
+        state.reviewed("unknown", true);
+    }
+
+    /// Velora closing while a download is on hold must not count as accepting it.
+    #[test]
+    fn closing_velora_declines() {
+        let state = BridgeState::with_token("t".into());
+        let mut waiting = state.review(add("a"));
+        drop(state);
+        assert!(matches!(waiting.try_recv(), Err(oneshot::error::TryRecvError::Closed)));
+    }
 }

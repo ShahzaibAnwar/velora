@@ -45,7 +45,7 @@ export const DownloadCard = memo(function DownloadCard({ id, queueIndex }: { id:
       meta = `${formatBytes(record.totalSize ?? record.downloaded)} · ${relativeTime(record.completedAt)}`;
       break;
     case "scheduled":
-      meta = `Starts ${relativeTime(record.scheduledAt)}`;
+      meta = record.error ? `Trying again ${relativeTime(record.scheduledAt)} · ${record.error.message}` : `Starts ${relativeTime(record.scheduledAt)}`;
       break;
     case "queued":
       meta = queueIndex != null ? `#${queueIndex + 1} in queue` : "Waiting in queue";

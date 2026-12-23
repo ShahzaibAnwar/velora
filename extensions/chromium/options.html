@@ -17,8 +17,9 @@
     <h2>Download handoff</h2>
     <p class="muted">
       When on, downloads that match the file types below are sent to Velora instead of the browser.
-      The browser's copy is cancelled only after Velora accepts the link. Downloads that need you to be
-      signed in to a site may fail in Velora, because the extension never shares your cookies.
+      The browser's copy is paused meanwhile, and cancelled only once Velora has the download. If you
+      decline it in Velora, or Velora can't get it (for example because the site needs you to be signed
+      in; the extension never shares your cookies), the browser continues.
     </p>
     <label class="row"><input type="checkbox" id="enabled" /> Send matching downloads to Velora</label>
     <label>File types (comma separated)

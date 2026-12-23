@@ -43,6 +43,10 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Threading",
 ] }
 
+[[test]]
+name = "media_retry"
+harness = false
+
 [dev-dependencies]
 axum = "0.8"
 tempfile = "3"

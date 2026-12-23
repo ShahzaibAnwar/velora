@@ -14,6 +14,7 @@ import { BrowserPage } from "../features/browser/BrowserPage";
 import { CategoriesPage } from "../features/categories/CategoriesPage";
 import { Dashboard } from "../features/dashboard/Dashboard";
 import { DetailsPanel } from "../features/downloads/DetailsPanel";
+import { ClearDialog } from "../features/downloads/ClearDialog";
 import { DialogHost } from "../features/downloads/DialogHost";
 import { DownloadList } from "../features/downloads/DownloadList";
 import { HistoryPage } from "../features/history/HistoryPage";
@@ -90,6 +91,7 @@ export function App() {
         </div>
         <AddDownloadDialog />
         <DialogHost />
+        <ClearDialog />
         <Toaster />
         <Dialog
           open={Boolean(pending)}

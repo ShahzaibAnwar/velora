@@ -250,6 +250,25 @@ async fn live_tools_install_and_run() {
     }
 }
 
+/// Installs deno into an empty folder from its GitHub release (checksum verified) and has yt-dlp's
+/// runtime argument point at it. Opt-in; run with neither deno nor node on PATH.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs internet; downloads about 45 MB"]
+async fn live_js_runtime_installs() {
+    use velora_engine::tools::Tools;
+
+    let dir = tempfile::tempdir().unwrap();
+    let tools = Tools::new(Some(dir.path().to_path_buf()));
+    assert_eq!(tools.js_runtime(), None, "deno or node is on PATH");
+    tools.ensure_js_runtime(&reqwest::Client::new()).await.unwrap();
+    let arg = tools.js_runtime().unwrap();
+    let exe = arg.strip_prefix("deno:").unwrap();
+    let out = std::process::Command::new(exe).arg("--version").output().unwrap();
+    println!("{}", String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or_default());
+    assert!(out.status.success());
+}
+
 /// Resolves a real torrent, downloads part of it, pauses, resumes from the pieces on disk, then
 /// cancels and checks the data is removed. Opt-in; VELORA_LIVE_TORRENT picks another torrent.
 #[tokio::test(flavor = "multi_thread")]

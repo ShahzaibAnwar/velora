@@ -20,6 +20,8 @@ export interface AddPrefill {
   urls?: string[];
   referrer?: string | null;
   fileName?: string | null;
+  /** Set for links sent by a browser, which waits to hear whether the user added it. */
+  browserId?: string;
 }
 
 export interface Notice {
@@ -44,6 +46,8 @@ interface State {
   selectedId: string | null;
   addOpen: boolean;
   addPrefill: AddPrefill | null;
+  /** Links that arrived while the dialog was open; each gets its turn. */
+  addQueue: AddPrefill[];
   notices: Notice[];
   unreadNotices: number;
   /** Ids that just completed, for the one-off success animation. */
@@ -76,6 +80,7 @@ export const useStore = create<State>((set) => ({
   selectedId: null,
   addOpen: false,
   addPrefill: null,
+  addQueue: [],
   notices: [],
   unreadNotices: 0,
   justCompleted: {},
@@ -131,8 +136,16 @@ export const useStore = create<State>((set) => ({
   setView: (view, categoryFilter = null) => set({ view, categoryFilter, selectedId: null }),
   setSearch: (search) => set({ search }),
   select: (selectedId) => set({ selectedId }),
-  openAdd: (prefill = null) => set({ addOpen: true, addPrefill: prefill }),
-  closeAdd: () => set({ addOpen: false, addPrefill: null }),
+  openAdd: (prefill = null) =>
+    set((s) => {
+      if (!s.addOpen) return { addOpen: true, addPrefill: prefill };
+      return prefill ? { addQueue: [...s.addQueue, prefill] } : {};
+    }),
+  closeAdd: () =>
+    set((s) => {
+      const [next, ...rest] = s.addQueue;
+      return next ? { addPrefill: next, addQueue: rest } : { addOpen: false, addPrefill: null };
+    }),
   markNoticesRead: () => set({ unreadNotices: 0 }),
   clearNotices: () => set({ notices: [], unreadNotices: 0 }),
 }));

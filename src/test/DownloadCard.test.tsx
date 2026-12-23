@@ -39,7 +39,11 @@ const base: DownloadRecord = {
   checksumState: "none",
   overwrite: false,
   restartPending: false,
+  autoRetries: 0,
+  keepFiles: false,
 };
+
+const minutes = (n: number) => Date.now() + n * 60_000;
 
 function renderCard(record: DownloadRecord, progress?: { downloaded: number; speed: number }) {
   useStore.setState({
@@ -76,5 +80,10 @@ describe("DownloadCard", () => {
     expect(screen.getByRole("button", { name: "Open file" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show in folder" })).toBeInTheDocument();
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+  });
+
+  it("says when an automatic retry happens, before the reason", () => {
+    renderCard({ ...base, status: "scheduled", scheduledAt: minutes(10), autoRetries: 1, error: { code: "rate_limited", message: "YouTube is limiting requests." } });
+    expect(screen.getByText(/^Trying again in 10 minutes · YouTube is limiting requests\.$/)).toBeInTheDocument();
   });
 });

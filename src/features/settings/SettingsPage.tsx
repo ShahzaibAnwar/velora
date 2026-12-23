@@ -15,13 +15,11 @@ import {
   Sun,
   Timer,
   Trash2,
-  X,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input, Segmented, Select, Switch } from "@/components/ui/inputs";
-import { Dialog } from "@/components/ui/overlay";
-import { attempt } from "@/lib/actions";
+import { attempt, useClearDialog } from "@/lib/actions";
 import { api, isTauri, pickFolder } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { CATEGORIES, categoryMeta } from "@/lib/fileTypes";
@@ -29,6 +27,7 @@ import { formatSpeed, parseRate } from "@/lib/format";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
 import type { AppInfo, Settings, TimeWindow } from "@/types/engine";
+import { isFinished } from "@/types/engine";
 
 import { useSaveSettings } from "./useSaveSettings";
 
@@ -168,7 +167,8 @@ export function SettingsPage() {
   const setView = useStore((s) => s.setView);
   const [section, setSection] = useState<SectionId>("general");
   const [info, setInfo] = useState<AppInfo | null>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
+  // "Manual" was chosen but there is no address to save yet.
+  const [proxyPending, setProxyPending] = useState(false);
 
   useEffect(() => {
     api.appInfo().then(setInfo).catch(() => {});
@@ -176,6 +176,8 @@ export function SettingsPage() {
 
   if (!settings) return null;
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => save({ ...settings, [key]: value });
+
+  const proxyMode = proxyPending ? "manual" : settings.proxy.mode;
 
   const content: Record<SectionId, ReactNode> = {
     general: (
@@ -308,8 +310,13 @@ export function SettingsPage() {
         <Card title="Proxy">
           <Row title="Proxy server">
             <Segmented
-              value={settings.proxy.mode}
-              onValueChange={(v) => set("proxy", { ...settings.proxy, mode: v })}
+              value={proxyMode}
+              onValueChange={(v) => {
+                // Manual isn't valid without an address, so it is saved together with one.
+                const needsAddress = v === "manual" && !settings.proxy.url.trim();
+                setProxyPending(needsAddress);
+                if (!needsAddress) set("proxy", { ...settings.proxy, mode: v });
+              }}
               options={[
                 { value: "system", label: "System" },
                 { value: "none", label: "None" },
@@ -317,9 +324,20 @@ export function SettingsPage() {
               ]}
             />
           </Row>
-          {settings.proxy.mode === "manual" && (
-            <Row title="Proxy address" description="http://host:port, https://host:port or socks5://host:port" stacked>
-              <CommitInput value={settings.proxy.url} placeholder="http://proxy.example.com:8080" onCommit={(v) => set("proxy", { ...settings.proxy, url: v.trim() })} className="font-mono text-[12px]" />
+          {proxyMode === "manual" && (
+            <Row
+              title="Proxy address"
+              description={proxyPending ? "Enter an address to start using the proxy, e.g. http://host:port or socks5://host:port" : "http://host:port, https://host:port or socks5://host:port"}
+              stacked
+            >
+              <CommitInput
+                value={settings.proxy.url}
+                placeholder="http://proxy.example.com:8080"
+                onCommit={async (v) => {
+                  if (v.trim() && (await set("proxy", { mode: "manual", url: v.trim() }))) setProxyPending(false);
+                }}
+                className="font-mono text-[12px]"
+              />
             </Row>
           )}
         </Card>
@@ -447,7 +465,7 @@ export function SettingsPage() {
             </Button>
           </Row>
           <Row title="Clear download history" description="Removes finished, failed and cancelled entries. Your files are not deleted.">
-            <Button variant="danger" icon={<Trash2 size={15} />} onClick={() => setConfirmClear(true)}>
+            <Button variant="danger" icon={<Trash2 size={15} />} onClick={() => useClearDialog.getState().ask(Object.values(useStore.getState().downloads).filter((r) => isFinished(r.status)))}>
               Clear history
             </Button>
           </Row>
@@ -522,33 +540,6 @@ export function SettingsPage() {
           </motion.div>
         </AnimatePresence>
       </div>
-
-      <Dialog
-        open={confirmClear}
-        onOpenChange={setConfirmClear}
-        title="Clear download history?"
-        description="Finished, failed and cancelled entries are removed. Files on disk are kept."
-        width={440}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setConfirmClear(false)} icon={<X size={14} />}>
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              onClick={async () => {
-                const ids = await attempt("Couldn't clear history", () => api.clear("finished"));
-                if (ids) toast.success(`Cleared ${ids.length} entr${ids.length === 1 ? "y" : "ies"}`);
-                setConfirmClear(false);
-              }}
-            >
-              Clear history
-            </Button>
-          </>
-        }
-      >
-        <span />
-      </Dialog>
     </div>
   );
 }

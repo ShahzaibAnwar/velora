@@ -5,11 +5,9 @@ import { CheckCircle2, CircleAlert, Clock3, Download, Inbox, Plus, Search, Trash
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/feedback";
 import { Select } from "@/components/ui/inputs";
-import { attempt } from "@/lib/actions";
-import { api } from "@/lib/api";
+import { clearRecords, useClearDialog, withPartialData } from "@/lib/actions";
 import { categoryMeta } from "@/lib/fileTypes";
 import { matchesSearch, matchesView, useStore, type View } from "@/lib/store";
-import { toast } from "@/lib/toast";
 import type { Category, DownloadRecord } from "@/types/engine";
 
 import { DownloadCard } from "./DownloadCard";
@@ -52,10 +50,8 @@ export function DownloadList({ view, category }: { view: View; category?: Catego
   const items = useFiltered(view, category ?? null);
   const sorted = useMemo(() => [...items].sort((a, b) => statusRank(a) - statusRank(b) || sorters[sort](a, b)), [items, sort]);
 
-  const clear = async (scope: "completed" | "failed") => {
-    const ids = await attempt("Couldn't clear the list", () => api.clear(scope));
-    if (ids) toast.success(`Removed ${ids.length} item${ids.length === 1 ? "" : "s"}`, "Files on disk were not touched.");
-  };
+  // Only what is listed: a search narrows it. Ask first when that would delete partial data.
+  const clear = () => (withPartialData(sorted).length ? useClearDialog.getState().ask(sorted) : clearRecords(sorted));
 
   const e = search
     ? { icon: <Search size={26} />, title: "No matches", body: `Nothing matches “${search}”.` }
@@ -71,12 +67,12 @@ export function DownloadList({ view, category }: { view: View; category?: Catego
         </p>
         <div className="ml-auto flex items-center gap-2">
           {view === "completed" && sorted.length > 0 && (
-            <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => clear("completed")}>
+            <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={clear}>
               Clear list
             </Button>
           )}
           {view === "failed" && sorted.length > 0 && (
-            <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => clear("failed")}>
+            <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={clear}>
               Clear failed
             </Button>
           )}

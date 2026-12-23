@@ -1,11 +1,13 @@
-//! Helper programs Velora fetches on first use: yt-dlp (site and stream extraction) and ffmpeg
-//! (merging separate video/audio streams, remuxing HLS).
+//! Helper programs Velora fetches on first use: yt-dlp (site and stream extraction), ffmpeg (merging
+//! separate video/audio streams, remuxing HLS) and deno (the JavaScript runtime yt-dlp needs for
+//! YouTube).
 //!
 //! Each file is downloaded over HTTPS from the project's official GitHub release, checked against
 //! the SHA-256 list published in the same release, and only then moved into place. Nothing is run
 //! before it has been verified. yt-dlp is refreshed in the background once it is a week old, because
 //! sites change and old versions stop working.
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,7 +20,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
+use crate::media::info_cache::InfoCache;
 use crate::model::ErrorInfo;
+use crate::util::now_ms;
 
 const YTDLP_BASE: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download";
 const FFMPEG_BASE: &str = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest";
@@ -28,10 +32,13 @@ const YTDLP_ASSET: &str = "yt-dlp.exe";
 const YTDLP_ASSET: &str = "yt-dlp_linux";
 /// LGPL build: everything needed to merge and remux, without GPL-only encoders.
 const FFMPEG_ASSET: &str = "ffmpeg-master-latest-win64-lgpl.zip";
+const DENO_BASE: &str = "https://github.com/denoland/deno/releases/latest/download";
+const DENO_ASSET: &str = "deno-x86_64-pc-windows-msvc.zip";
 const EXE: &str = if cfg!(windows) { ".exe" } else { "" };
 
 const MAX_YTDLP_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FFMPEG_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_DENO_BYTES: u64 = 256 * 1024 * 1024;
 const YTDLP_REFRESH: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Give up on a helper download that sends nothing for this long.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -41,6 +48,11 @@ pub struct Tools {
     dir: Option<PathBuf>,
     ytdlp_lock: Mutex<()>,
     ffmpeg_lock: Mutex<()>,
+    deno_lock: Mutex<()>,
+    /// Video details already fetched from sites, reused so a download doesn't ask twice.
+    pub info: InfoCache,
+    /// Sites that asked us to slow down: host → Unix ms until which the queue leaves them alone.
+    cooldowns: StdMutex<HashMap<String, i64>>,
     refresh_started: AtomicBool,
     setup: Arc<StdMutex<Option<ToolSetup>>>,
 }
@@ -88,6 +100,9 @@ fn tool_error(what: &str, detail: impl std::fmt::Display) -> ErrorInfo {
 impl Tools {
     pub fn new(dir: Option<PathBuf>) -> Self {
         Self {
+            info: InfoCache::new(dir.as_ref().map(|d| d.join("info"))),
+            cooldowns: StdMutex::new(HashMap::new()),
+            deno_lock: Mutex::new(()),
             dir,
             ytdlp_lock: Mutex::new(()),
             ffmpeg_lock: Mutex::new(()),
@@ -127,7 +142,66 @@ impl Tools {
             .or_else(|| on_path(&format!("ffmpeg{EXE}")).and_then(|p| p.parent().map(Path::to_path_buf)))
     }
 
+    /// The value for yt-dlp's `--js-runtimes`, if a runtime is available. YouTube needs one; without
+    /// it formats go missing.
+    pub fn js_runtime(&self) -> Option<String> {
+        if let Some(p) = self.installed_deno_dir().map(|d| d.join(format!("deno{EXE}"))).filter(|p| p.is_file()) {
+            return Some(format!("deno:{}", p.display()));
+        }
+        ["deno", "node"].into_iter().find(|n| on_path(&format!("{n}{EXE}")).is_some()).map(str::to_string)
+    }
+
+    fn installed_deno_dir(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("deno"))
+    }
+
+    /// Install deno unless a JavaScript runtime is already available.
+    pub async fn ensure_js_runtime(&self, client: &Client) -> Result<(), ErrorInfo> {
+        let _guard = self.deno_lock.lock().await;
+        let Some(dir) = self.installed_deno_dir().filter(|_| cfg!(windows) && self.js_runtime().is_none()) else {
+            return Ok(());
+        };
+        tracing::info!("installing deno");
+        install_deno(client, &dir).await?;
+        tracing::info!("deno installed");
+        Ok(())
+    }
+
+    /// Install Velora's own yt-dlp even when one is on `PATH`: only Velora's copy is kept up to date.
+    pub async fn ensure_own_ytdlp(&self, client: &Client) -> Result<(), ErrorInfo> {
+        let Some(target) = self.installed_ytdlp() else { return Ok(()) };
+        let _guard = self.ytdlp_lock.lock().await;
+        if target.is_file() {
+            self.maybe_refresh(client, &target);
+            return Ok(());
+        }
+        tracing::info!("installing yt-dlp");
+        install_ytdlp(client, &target, &self.progress("yt-dlp")).await?;
+        tracing::info!("yt-dlp installed");
+        Ok(())
+    }
+
+    /// Leave `host` alone until `until` (Unix ms).
+    pub fn cool_down(&self, host: &str, until: i64) {
+        self.cooldowns.lock().unwrap().insert(host.to_string(), until);
+    }
+
+    /// When `host` may be asked again, if it is cooling down.
+    pub fn cooling_until(&self, host: &str) -> Option<i64> {
+        self.cooldowns.lock().unwrap().get(host).copied().filter(|t| *t > now_ms())
+    }
+
+    pub fn clear_cooldown(&self, host: &str) {
+        self.cooldowns.lock().unwrap().remove(host);
+    }
+
     pub async fn ensure_ytdlp(&self, client: &Client) -> Result<PathBuf, ErrorInfo> {
+        // Don't wait for a background install when a copy on PATH can do the job.
+        if self.installed_ytdlp().is_none_or(|p| !p.is_file()) {
+            if let Some(path) = self.ytdlp() {
+                return Ok(path);
+            }
+        }
         let _guard = self.ytdlp_lock.lock().await;
         if let Some(path) = self.ytdlp() {
             if self.installed_ytdlp().as_ref() == Some(&path) {
@@ -230,6 +304,40 @@ async fn install_ffmpeg(client: &Client, dir: &Path, progress: &Progress) -> Res
     std::fs::rename(&staging, dir).map_err(|e| tool_error("ffmpeg", e))
 }
 
+async fn install_deno(client: &Client, dir: &Path) -> Result<(), ErrorInfo> {
+    let parent = dir.parent().ok_or_else(|| tool_error("deno", "invalid folder"))?;
+    std::fs::create_dir_all(parent).map_err(|e| tool_error("deno", e))?;
+    let zip_path = parent.join("deno.zip.download");
+    let sums = fetch_text(client, &format!("{DENO_BASE}/{DENO_ASSET}.sha256sum")).await.map_err(|e| tool_error("deno", e))?;
+    let expected = find_sha256(&sums).ok_or_else(|| tool_error("deno", "no published checksum was found"))?;
+    let actual = fetch_to_file(client, &format!("{DENO_BASE}/{DENO_ASSET}"), &zip_path, MAX_DENO_BYTES, &Progress::silent())
+        .await
+        .map_err(|e| tool_error("deno", e))?;
+    if actual != expected {
+        let _ = std::fs::remove_file(&zip_path);
+        return Err(tool_error("deno", "the downloaded file didn't match its published checksum"));
+    }
+    let staging = parent.join("deno.staging");
+    let result = {
+        let (zip_path, staging) = (zip_path.clone(), staging.clone());
+        tokio::task::spawn_blocking(move || extract_binaries(&zip_path, &staging, &["deno.exe"]))
+            .await
+            .map_err(|e| tool_error("deno", e))?
+    };
+    let _ = std::fs::remove_file(&zip_path);
+    if let Err(e) = result {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(tool_error("deno", e));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::rename(&staging, dir).map_err(|e| tool_error("deno", e))
+}
+
+/// The first SHA-256 in `text`. deno publishes PowerShell `Get-FileHash` output, not a sums list.
+fn find_sha256(text: &str) -> Option<String> {
+    text.split_whitespace().find(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())).map(str::to_ascii_lowercase)
+}
+
 /// Copy the named files from anywhere inside the archive (BtbN puts them in `<build>/bin/`).
 fn extract_binaries(zip_path: &Path, out: &Path, names: &[&str]) -> std::io::Result<()> {
     let _ = std::fs::remove_dir_all(out);
@@ -256,6 +364,11 @@ fn extract_binaries(zip_path: &Path, out: &Path, names: &[&str]) -> std::io::Res
 
 /// Look up `asset` in a `sha256sum`-style list (`<hex>  <name>` per line).
 async fn published_hash(client: &Client, url: &str, asset: &str) -> Result<String, String> {
+    let text = fetch_text(client, url).await?;
+    parse_sums(&text, asset).ok_or_else(|| format!("{asset} isn't listed in the published checksums"))
+}
+
+async fn fetch_text(client: &Client, url: &str) -> Result<String, String> {
     let fetch = async {
         let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
@@ -263,8 +376,7 @@ async fn published_hash(client: &Client, url: &str, asset: &str) -> Result<Strin
         }
         resp.text().await.map_err(|e| e.to_string())
     };
-    let text = tokio::time::timeout(FETCH_POLICY.header_timeout * 2, fetch).await.map_err(|_| "GitHub didn't respond".to_string())??;
-    parse_sums(&text, asset).ok_or_else(|| format!("{asset} isn't listed in the published checksums"))
+    tokio::time::timeout(FETCH_POLICY.header_timeout * 2, fetch).await.map_err(|_| "GitHub didn't respond".to_string())?
 }
 
 pub(crate) fn parse_sums(text: &str, asset: &str) -> Option<String> {
@@ -435,6 +547,16 @@ mod tests {
         assert_eq!(parse_sums(text, "yt-dlp.exe").as_deref(), Some("33121d192d706e62f684a06f80918e3f3a8ba52ac3a65213b6951c39c7d9f555"));
         assert_eq!(parse_sums(text, "yt-dlp"), None);
         assert_eq!(parse_sums("abc  *x.zip", "x.zip"), None);
+    }
+
+    #[test]
+    fn deno_checksum_format() {
+        let hash = "A450F28DE01BCAD49005EB4A1963883E871C19A0A1F642292882E5D079F3482D";
+        assert_eq!(
+            find_sha256(&format!("\r\nAlgorithm : SHA256\r\nHash      : {hash}\r\nPath : C:\\a.zip\r\n")),
+            Some(hash.to_lowercase())
+        );
+        assert_eq!(find_sha256("Not Found"), None);
     }
 
     /// The first connection sends a little and then trickles; the download must switch to a new

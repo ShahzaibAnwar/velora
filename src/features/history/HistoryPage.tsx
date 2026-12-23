@@ -4,9 +4,8 @@ import { CheckCircle2, CircleSlash, Download, History as HistoryIcon, Trash2, Up
 
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/feedback";
-import { Dialog } from "@/components/ui/overlay";
 import { Segmented } from "@/components/ui/inputs";
-import { attempt } from "@/lib/actions";
+import { attempt, useClearDialog } from "@/lib/actions";
 import { api, isTauri, pickOpenFile, pickSaveFile } from "@/lib/api";
 import { FileIcon } from "@/lib/fileTypes";
 import { dayLabel, formatBytes, hostOf } from "@/lib/format";
@@ -21,7 +20,6 @@ export function HistoryPage() {
   const search = useStore((s) => s.search);
   const select = useStore((s) => s.select);
   const [filter, setFilter] = useState<Filter>("all");
-  const [confirm, setConfirm] = useState(false);
 
   const groups = useMemo(() => {
     const items = Object.values(downloads)
@@ -51,11 +49,8 @@ export function HistoryPage() {
     if (n !== undefined) toast.success(`Imported ${n} item${n === 1 ? "" : "s"}`, "Unfinished downloads were added paused.");
   };
 
-  const clearHistory = async () => {
-    const ids = await attempt("Couldn't clear history", () => api.clear("finished"));
-    if (ids) toast.success(`Cleared ${ids.length} entr${ids.length === 1 ? "y" : "ies"}`, "Downloaded files were not touched.");
-    setConfirm(false);
-  };
+  /** Clears what is shown: the filter and search narrow it. */
+  const clearHistory = () => useClearDialog.getState().ask(groups.flatMap(([, items]) => items));
 
   return (
     <div className="scroll-area h-full px-7 pb-8">
@@ -80,7 +75,7 @@ export function HistoryPage() {
               </Button>
             </>
           )}
-          <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => setConfirm(true)} disabled={groups.length === 0}>
+          <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={() => clearHistory()} disabled={groups.length === 0}>
             Clear history
           </Button>
         </div>
@@ -118,26 +113,6 @@ export function HistoryPage() {
           </motion.section>
         ))
       )}
-
-      <Dialog
-        open={confirm}
-        onOpenChange={setConfirm}
-        title="Clear download history?"
-        description="Finished, failed and cancelled entries are removed from Velora. Files you downloaded stay on your disk."
-        width={460}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setConfirm(false)}>
-              Cancel
-            </Button>
-            <Button variant="danger" onClick={clearHistory}>
-              Clear history
-            </Button>
-          </>
-        }
-      >
-        <span />
-      </Dialog>
     </div>
   );
 }

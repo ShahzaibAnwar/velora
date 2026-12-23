@@ -101,6 +101,28 @@ export async function sendToVelora(message) {
   }
 }
 
+/**
+ * Like sendToVelora, for requests that wait for the user. An open port keeps the service worker alive
+ * until the answer arrives; a one-off message may not.
+ */
+export function askVelora(message) {
+  return new Promise((resolve) => {
+    let port;
+    try {
+      port = api.runtime.connectNative(HOST);
+    } catch (e) {
+      resolve({ ok: false, error: String(e?.message ?? e) });
+      return;
+    }
+    port.onMessage.addListener((res) => {
+      resolve(res ?? { ok: false, error: "No answer from Velora." });
+      port.disconnect();
+    });
+    port.onDisconnect.addListener(() => resolve({ ok: false, error: "Velora closed the connection." }));
+    port.postMessage(message);
+  });
+}
+
 export function describeError(error) {
   switch (error) {
     case "not_installed":

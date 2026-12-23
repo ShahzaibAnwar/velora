@@ -6,6 +6,32 @@ All notable changes to Velora are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha.4] — unreleased
+
+### Fixed
+- Public YouTube videos failing with "This video is private or needs you to be signed in". YouTube was
+  throttling the connection; Velora misread its message. Velora now says so, waits and retries by
+  itself, and asks YouTube half as often by downloading from the details the Add dialog already
+  fetched. Private, age-restricted, members-only, region-locked and upcoming videos each get their own
+  message.
+- Browser handoff could lose downloads: the browser's copy was cancelled as soon as Velora's Add dialog
+  opened, so declining it, or a second link arriving, lost the file. The browser's copy is now paused,
+  and cancelled only once Velora has the download; otherwise the browser continues. Links that arrive
+  together, or while Velora is starting, each get their turn. (Extension 0.1.4)
+- Cancelling or removing a finished torrent while "Download again" re-checked it deleted its files.
+- Clearing a failed entry could delete the partial data of a newer download of the same file.
+- Clearing entries said files were untouched while deleting data that downloads could continue from.
+  Velora now says how much would be lost and can keep the unfinished ones. Clearing follows the active
+  search and filter.
+- A manual proxy couldn't be set up because the setting was refused before an address could be typed.
+- Interrupted video downloads retry automatically instead of failing, and unfinished video and torrent
+  downloads keep showing their progress after a restart.
+
+### Changed
+- yt-dlp gets the JavaScript runtime YouTube now needs (deno or node from PATH, otherwise deno is
+  fetched in the background and checksum-verified). Velora keeps its own up-to-date yt-dlp even when an
+  older one is on PATH.
+
 ## [0.1.0-alpha.3] — 2026-10-28 (development pre-release)
 
 ### Fixed

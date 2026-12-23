@@ -207,6 +207,12 @@ pub struct DownloadRecord {
     /// Discard any partial data on the next start instead of resuming.
     #[serde(default)]
     pub restart_pending: bool,
+    /// Automatic retries used since the user last started this download.
+    #[serde(default)]
+    pub auto_retries: u32,
+    /// The files at the target were complete before a torrent was started again; never delete them.
+    #[serde(default)]
+    pub keep_files: bool,
 }
 
 impl DownloadRecord {

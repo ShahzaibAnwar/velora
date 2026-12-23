@@ -35,6 +35,32 @@ export const actions = {
   resumeAll: () => attempt("Couldn't resume", () => api.resumeAll()),
 };
 
+interface ClearState {
+  records: DownloadRecord[] | null;
+  ask: (records: DownloadRecord[]) => void;
+  close: () => void;
+}
+
+/** Confirmation for removing several entries at once; see `ClearDialog`. */
+export const useClearDialog = create<ClearState>((set) => ({
+  records: null,
+  ask: (records) => set({ records }),
+  close: () => set({ records: null }),
+}));
+
+/** Entries whose removal deletes data they could still continue from. */
+export const withPartialData = (records: DownloadRecord[]) => records.filter((r) => r.status !== "completed" && r.downloaded > 0 && !r.keepFiles);
+
+export async function clearRecords(records: DownloadRecord[]) {
+  const partial = withPartialData(records).length;
+  const ok = await attempt("Couldn't clear the list", () => api.remove(records.map((r) => r.id)));
+  if (ok === undefined) return;
+  toast.success(
+    `Removed ${records.length} item${records.length === 1 ? "" : "s"}`,
+    partial ? "Partial data was deleted. Finished files were not touched." : "Files on disk were not touched.",
+  );
+}
+
 export type DialogKind = "rename" | "delete" | "limit" | "schedule" | "checksum" | "remove";
 
 interface DialogState {

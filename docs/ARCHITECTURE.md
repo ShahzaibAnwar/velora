@@ -144,6 +144,15 @@ history and the UI are shared; only the transfer differs.
   `yt-dlp -J`; other HTML pages are tried only once yt-dlp is installed, so plain file links never
   wait for it. The format list becomes a few choices (one per resolution plus audio only), each
   carrying a yt-dlp format selector. DRM streaming services stay refused.
+- **Asking sites less.** The details `yt-dlp -J` returns are kept for up to five hours in
+  `tools\info\` and the download starts from them (`--load-info-json`), so a site is asked once per
+  video instead of twice. When a site throttles the connection (YouTube: "Sign in to confirm you're
+  not a bot") Velora doesn't try to get around it: the download becomes *scheduled* with the reason
+  shown, retries after 10, 20, 40, 60 and 60 minutes, and other queued downloads from that site wait
+  too. Network interruptions retry after 30 s up to 30 min. Private, age-restricted, members-only and
+  region-locked videos fail at once with their own message; yt-dlp's wording goes to the log.
+- **JavaScript runtime.** yt-dlp needs one for YouTube. Velora uses deno or node from `PATH`, and
+  otherwise fetches deno in the background after start-up.
 - **Helpers on first use.** `tools.rs` downloads `yt-dlp.exe` and the LGPL ffmpeg build from the
   projects' official GitHub releases into `%APPDATA%\com.velora.downloadmanager\tools\`. Each file
   is checked against the SHA-256 list from the same release before it is moved into place. yt-dlp is

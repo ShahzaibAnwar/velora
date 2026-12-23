@@ -5,6 +5,7 @@
 // shows a "Preview data" badge whenever this module is active. The real app never loads this file.
 
 import type {
+  BrowserAdd,
   AddRequest,
   Category,
   DownloadDetails,
@@ -67,6 +68,8 @@ function rec(partial: Partial<DownloadRecord> & Pick<DownloadRecord, "fileName" 
     checksumState: "none",
     overwrite: false,
     restartPending: false,
+    autoRetries: 0,
+    keepFiles: false,
     ...partial,
   };
 }
@@ -82,6 +85,7 @@ function seed() {
     rec({ fileName: "design-assets-2026.zip", url: "https://files.example.net/design-assets-2026.zip", category: "archive", status: "paused", totalSize: 512 * MB, downloaded: 140 * MB }),
     rec({ fileName: "podcast-episode-142.mp3", url: "https://audio.example.fm/podcast-episode-142.mp3", category: "audio", status: "queued", totalSize: null, queuePos: 1 }),
     rec({ fileName: "VS-Code-Setup-x64.exe", url: "https://downloads.example.dev/VS-Code-Setup-x64.exe", category: "application", status: "queued", queuePos: 2, priority: "high" }),
+    rec({ fileName: "Mountain drive (2160p).mp4", url: "https://www.youtube.com/watch?v=preview", kind: "media", category: "video", status: "scheduled", scheduledAt: now + 10 * 60_000, autoRetries: 1, error: { code: "rate_limited", message: "YouTube is limiting requests from your internet connection. The video itself is fine." } }),
     rec({ fileName: "annual-report.pdf", url: "https://example.org/reports/annual-report.pdf", category: "document", status: "scheduled", scheduledAt: now + 3 * 3600_000 }),
     rec({ fileName: "dataset-2026-q3.csv.gz", url: "https://data.example.gov/dataset-2026-q3.csv.gz", category: "archive", status: "completed", totalSize: 742 * MB, downloaded: 742 * MB, completedAt: now - 25 * 60_000, checksumState: "verified", checksum: "ab".repeat(32) }),
     rec({ fileName: "wallpaper-aurora.png", url: "https://images.example.com/wallpaper-aurora.png", category: "image", status: "completed", totalSize: 18 * MB, downloaded: 18 * MB, completedAt: now - 3 * 3600_000 }),
@@ -206,6 +210,19 @@ function categoryOf(name: string): Category {
   if (["zip", "rar", "7z", "iso", "gz"].includes(ext)) return "archive";
   if (["exe", "msi", "apk"].includes(ext)) return "application";
   return "other";
+}
+
+// `velora.browserAdd("https://…")` in the console plays a browser sending a link.
+const browserInbox: BrowserAdd[] = [];
+if (typeof window !== "undefined") {
+  Object.assign(window, {
+    velora: {
+      browserAdd(url: string) {
+        browserInbox.push({ id: `browser-${browserInbox.length + 1}`, url, referrer: null, filename: null, pageTitle: null });
+        emit("bridge://add", null);
+      },
+    },
+  });
 }
 
 // The first video link in a preview session simulates yt-dlp being fetched (18 MB over ~4 s).
@@ -366,7 +383,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         settings = { ...(a.settings as unknown as Settings) };
         return { ...settings };
       case "app_info":
-        return { version: "0.1.0-alpha.3 (preview)", dataDir: "C:\\Users\\you\\AppData\\Roaming\\com.velora.downloadmanager", logDir: "C:\\Users\\you\\AppData\\Local\\com.velora.downloadmanager\\logs", dbPath: "velora.db", defaultDownloadDir: "C:\\Users\\you\\Downloads", platform: "preview" };
+        return { version: "0.1.0-alpha.4 (preview)", dataDir: "C:\\Users\\you\\AppData\\Roaming\\com.velora.downloadmanager", logDir: "C:\\Users\\you\\AppData\\Local\\com.velora.downloadmanager\\logs", dbPath: "velora.db", defaultDownloadDir: "C:\\Users\\you\\Downloads", platform: "preview" };
       case "native_messaging_status":
         return { ...nm };
       case "register_native_messaging":
@@ -375,6 +392,11 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       case "unregister_native_messaging":
         nm.browsers.forEach((b) => (b.registered = false));
         return { ...nm };
+      case "take_browser_adds":
+        return browserInbox.splice(0);
+      case "browser_add_reviewed":
+        console.info(`[preview] browser download ${a.id}: ${a.added ? "added" : "declined"}`);
+        return null;
       case "read_clipboard":
         return "";
       case "get_tool_setup": {

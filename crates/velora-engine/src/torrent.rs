@@ -246,7 +246,7 @@ fn output_folder(meta: &TorrentMeta, rec: &DownloadRecord) -> PathBuf {
 /// Delete the data of an unfinished torrent. Only paths Velora laid out itself (recorded by the info
 /// hash) are touched; those were chosen so they didn't exist before.
 pub fn delete_partial(rec: &DownloadRecord) {
-    if rec.info_hash.is_none() || rec.status == DownloadStatus::Completed {
+    if rec.info_hash.is_none() || rec.status == DownloadStatus::Completed || rec.keep_files {
         return;
     }
     let target = rec.target_path();

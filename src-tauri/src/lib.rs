@@ -232,6 +232,8 @@ pub fn run() {
             commands::browser::register_native_messaging,
             commands::browser::unregister_native_messaging,
             commands::browser::bridge_decide,
+            commands::browser::take_browser_adds,
+            commands::browser::browser_add_reviewed,
             commands::browser::revoke_origin,
             commands::browser::open_extension_folder,
         ])

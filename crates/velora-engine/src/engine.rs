@@ -163,7 +163,7 @@ impl Engine {
                 rec.status = if settings.resume_on_startup { DownloadStatus::Queued } else { DownloadStatus::Paused };
                 recovered.push(rec.id.clone());
             }
-            if !rec.status.is_finished() && rec.resumable {
+            if !rec.status.is_finished() && rec.resumable && rec.kind == DownloadKind::Http {
                 // The checkpoint is authoritative for how much is safely on disk.
                 let ck = checkpoint::checkpoint_path(&rec.target_path());
                 rec.downloaded = checkpoint::load(&ck).filter(|c| c.id == rec.id).map_or(0, |c| c.written());
@@ -359,7 +359,7 @@ impl Engine {
             None
         };
         match program {
-            Some(path) => ytdlp::resolve(&path, &settings, &url).await,
+            Some(path) => ytdlp::resolve(&path, tools, &settings, &url).await,
             None => Ok(None),
         }
     }
@@ -369,8 +369,8 @@ impl Engine {
         self.inner.tools.setup()
     }
 
-    /// Fetch yt-dlp in the background after `delay`, so the first video link doesn't wait for it.
-    /// Does nothing when it is already installed or on `PATH`.
+    /// Fetch yt-dlp and the JavaScript runtime it needs in the background after `delay`, so the first
+    /// video link doesn't wait for them, and keep Velora's yt-dlp up to date.
     pub fn prepare_media_tools(&self, delay: Duration) {
         let inner = self.inner.clone();
         self.inner.rt.spawn(async move {
@@ -378,12 +378,12 @@ impl Engine {
                 _ = inner.shutdown.cancelled() => return,
                 _ = tokio::time::sleep(delay) => {}
             }
-            if inner.tools.ytdlp().is_some() {
-                return;
-            }
             let client = inner.client.read().unwrap().clone();
-            if let Err(e) = inner.tools.ensure_ytdlp(&client).await {
+            if let Err(e) = inner.tools.ensure_own_ytdlp(&client).await {
                 tracing::warn!(error = %e.message, "couldn't prepare yt-dlp in the background");
+            }
+            if let Err(e) = inner.tools.ensure_js_runtime(&client).await {
+                tracing::warn!(error = %e.message, "couldn't prepare a JavaScript runtime in the background");
             }
         });
     }
@@ -413,9 +413,8 @@ impl Engine {
             .values()
             .find(|r| !r.status.is_finished() && (r.url == parsed.as_str() || r.final_url.as_deref() == Some(parsed.as_str())))
             .cloned();
-        let conflicts_with =
-            records.values().find(|r| !r.status.is_finished() && same_path(&r.target_path(), &target)).map(|r| r.id.clone());
-        let taken = |n: &str| records.values().any(|r| !r.status.is_finished() && same_path(&r.target_path(), &dir_path.join(n)));
+        let conflicts_with = records.values().find(|r| owns_partial(r) && same_path(&r.target_path(), &target)).map(|r| r.id.clone());
+        let taken = |n: &str| records.values().any(|r| owns_partial(r) && same_path(&r.target_path(), &dir_path.join(n)));
         let suggested_name = unique_file_name(&dir_path, &name, &taken);
         Ok(AddCheck {
             duplicate_of,
@@ -493,7 +492,7 @@ impl Engine {
         let id = uuid::Uuid::new_v4().to_string();
         if !req.overwrite && !is_torrent {
             let records = self.inner.records.lock().unwrap();
-            let taken = |n: &str| records.values().any(|r| !r.status.is_finished() && same_path(&r.target_path(), &dir_path.join(n)));
+            let taken = |n: &str| records.values().any(|r| owns_partial(r) && same_path(&r.target_path(), &dir_path.join(n)));
             name = unique_file_name(&dir_path, &name, &taken);
         }
         confine(&dir_path, &name)?;
@@ -540,6 +539,8 @@ impl Engine {
             checksum_state: ChecksumState::None,
             overwrite: req.overwrite && !is_torrent,
             restart_pending: false,
+            auto_retries: 0,
+            keep_files: false,
         };
         self.inner.store.upsert(&rec)?;
         self.inner.records.lock().unwrap().insert(id.clone(), rec.clone());
@@ -575,6 +576,8 @@ impl Engine {
             s if s.is_running() => Ok(()),
             DownloadStatus::Completed => Err(ErrorInfo::new("invalid_state", "This download has already finished.")),
             _ => {
+                self.inner.reclaim_name(id);
+                self.inner.update(id, &mut |r| r.auto_retries = 0);
                 self.inner.start_task(id, false);
                 Ok(())
             }
@@ -587,15 +590,18 @@ impl Engine {
 
     /// Discard partial data and download again from the beginning.
     pub fn restart(&self, id: &str) -> Result<(), ErrorInfo> {
-        let rec = self.get(id).ok_or_else(not_found)?;
         if self.inner.stop_running(id, StopReason::Restart) {
             return Ok(());
         }
+        self.inner.reclaim_name(id);
+        let rec = self.get(id).ok_or_else(not_found)?;
         // A finished file stays; the new copy gets a free name (HTTP) or is re-checked (torrent).
         if rec.status != DownloadStatus::Completed || rec.kind == DownloadKind::Http {
-            delete_partial(&rec);
+            self.inner.discard_partial(&rec);
         }
         self.inner.update(id, &mut |r| {
+            // From here on the record no longer says "completed", so note that its files are.
+            r.keep_files |= r.kind == DownloadKind::Torrent && r.status == DownloadStatus::Completed;
             r.restart_pending = true;
             r.downloaded = 0;
             r.error = None;
@@ -618,7 +624,7 @@ impl Engine {
         if rec.status == DownloadStatus::Completed {
             return Err(ErrorInfo::new("invalid_state", "This download has already finished."));
         }
-        delete_partial(&rec);
+        self.inner.discard_partial(&rec);
         self.inner.update(id, &mut |r| {
             r.status = DownloadStatus::Cancelled;
             r.downloaded = 0;
@@ -656,13 +662,13 @@ impl Engine {
             match handles.remove(&rec.id) {
                 // Delete the partial file once the task has let go of it.
                 Some(handle) => {
-                    let rec = rec.clone();
+                    let (inner, rec) = (self.inner.clone(), rec.clone());
                     self.inner.rt.spawn(async move {
                         let _ = handle.await;
-                        delete_partial(&rec);
+                        inner.discard_partial(&rec);
                     });
                 }
-                None => delete_partial(rec),
+                None => self.inner.discard_partial(rec),
             }
         }
         let removed: Vec<String> = to_delete.into_iter().map(|r| r.id).collect();
@@ -771,6 +777,8 @@ impl Engine {
                 return false;
             }
             r.scheduled_at = at;
+            r.error = None;
+            r.auto_retries = 0;
             r.status = if at.is_some() { DownloadStatus::Scheduled } else { DownloadStatus::Queued };
             true
         })?;
@@ -947,6 +955,8 @@ impl Engine {
                     checksum_state: ChecksumState::None,
                     overwrite: false,
                     restart_pending: false,
+                    auto_retries: 0,
+                    keep_files: false,
                 };
                 self.inner.store.upsert(&rec)?;
                 self.inner.records.lock().unwrap().insert(rec.id.clone(), rec.clone());
@@ -1028,6 +1038,13 @@ fn resolve_name(url: &url::Url, given: Option<&str>) -> String {
     }
 }
 
+/// Whether `rec` may have partial data at its path. Failed downloads do, because they can resume;
+/// cancelling deletes it.
+fn owns_partial(rec: &DownloadRecord) -> bool {
+    !matches!(rec.status, DownloadStatus::Completed | DownloadStatus::Cancelled)
+}
+
+/// Use [`Inner::discard_partial`], which also checks that nobody else is using the files.
 fn delete_partial(rec: &DownloadRecord) {
     match rec.kind {
         DownloadKind::Media => return crate::media::ytdlp::delete_partial(rec),
@@ -1058,6 +1075,39 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
 impl Inner {
     fn emit(&self, ev: EngineEvent) {
         (self.on_event)(ev);
+    }
+
+    /// Delete a download's partial data, unless another download works on the same path. New
+    /// downloads get a path of their own, but older versions let a failed one share it.
+    fn discard_partial(&self, rec: &DownloadRecord) {
+        let target = rec.target_path();
+        let shared = self.records.lock().unwrap().values().any(|r| {
+            // A torrent's partial data sits at the final path, so there a finished download counts too.
+            let in_use = owns_partial(r) || (rec.kind == DownloadKind::Torrent && r.status == DownloadStatus::Completed);
+            r.id != rec.id && in_use && same_path(&r.target_path(), &target)
+        });
+        if shared {
+            tracing::warn!(id = %rec.id, "kept partial data that another download is using");
+        } else {
+            delete_partial(rec);
+        }
+    }
+
+    /// A cancelled download gave up its name, so a newer one may be using it by the time the user
+    /// starts it again. It has no data to continue from and can simply take a free name.
+    fn reclaim_name(&self, id: &str) {
+        let Some(rec) = self.records.lock().unwrap().get(id).cloned() else { return };
+        if rec.status != DownloadStatus::Cancelled || !TaskHooks::path_reserved(self, id, &rec.target_path()) {
+            return;
+        }
+        let dir = PathBuf::from(&rec.dest_dir);
+        let name = unique_file_name(&dir, &rec.file_name, &|n| TaskHooks::path_reserved(self, id, &dir.join(n)));
+        self.update(id, &mut |r| {
+            r.file_name = name.clone();
+            // The torrent lays its files out afresh under a free name.
+            r.info_hash = None;
+            r.keep_files = false;
+        });
     }
 
     fn persist_queue_state(&self) {
@@ -1177,6 +1227,7 @@ impl Inner {
             cancel: cancel.clone(),
             hooks: self.clone(),
             write_fault: self.write_fault.clone(),
+            auto,
         };
         let inner = self.clone();
         let task_id = id.to_string();
@@ -1211,6 +1262,7 @@ impl Inner {
                     r.status = DownloadStatus::Completed;
                     r.completed_at = Some(now_ms());
                     r.error = None;
+                    r.auto_retries = 0;
                 });
                 if let Some(rec) = self.records.lock().unwrap().get(id).cloned() {
                     tracing::info!(%id, "download completed");
@@ -1230,6 +1282,15 @@ impl Inner {
                     self.emit(EngineEvent::Failed { record: rec });
                 }
             }
+            (TaskOutcome::Later { at, info, attempt }, StopReason::None) => {
+                tracing::info!(%id, code = %info.code, wait_secs = (at - now_ms()) / 1000, "download will be retried");
+                self.update(id, &mut |r| {
+                    r.status = DownloadStatus::Scheduled;
+                    r.scheduled_at = Some(at);
+                    r.error = Some(info.clone());
+                    r.auto_retries += u32::from(attempt);
+                });
+            }
             (_, reason) => {
                 let status = match reason {
                     StopReason::Cancel => DownloadStatus::Cancelled,
@@ -1240,7 +1301,7 @@ impl Inner {
                 };
                 if reason == StopReason::Cancel {
                     if let Some(rec) = &rec {
-                        delete_partial(rec);
+                        self.discard_partial(rec);
                     }
                 }
                 let keep_progress = resumable && reason != StopReason::Cancel && reason != StopReason::Restart;
@@ -1255,7 +1316,7 @@ impl Inner {
                 });
                 if reason == StopReason::Restart {
                     if let Some(rec) = &rec {
-                        delete_partial(rec);
+                        self.discard_partial(rec);
                     }
                 }
             }
@@ -1277,8 +1338,17 @@ impl Inner {
             .map(|r| r.id.clone())
             .collect();
         for id in due {
-            // A scheduled start is an explicit user request: it starts even if the queue is full.
-            self.start_task(&id, false);
+            // Automatic retries go through the queue, so they respect its limit, window and pause.
+            // Any other scheduled start is an explicit user request: it starts even if the queue is full.
+            let retry = self.records.lock().unwrap().get(&id).is_some_and(|r| r.error.is_some());
+            if retry {
+                self.update(&id, &mut |r| {
+                    r.status = DownloadStatus::Queued;
+                    r.scheduled_at = None;
+                });
+            } else {
+                self.start_task(&id, false);
+            }
         }
 
         let (max_active, window) = {
@@ -1358,7 +1428,7 @@ impl TaskHooks for Inner {
     }
 
     fn path_reserved(&self, id: &str, path: &Path) -> bool {
-        self.records.lock().unwrap().values().any(|r| r.id != id && !r.status.is_finished() && same_path(&r.target_path(), path))
+        self.records.lock().unwrap().values().any(|r| r.id != id && owns_partial(r) && same_path(&r.target_path(), path))
     }
 
     fn dir_for_category(&self, category: Category) -> String {

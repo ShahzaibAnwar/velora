@@ -4,6 +4,11 @@
 //! runs yt-dlp with the chosen format selector, reads a machine-readable progress line it prints
 //! for us, and merges separate video/audio streams with ffmpeg. yt-dlp keeps `.part` files, so a
 //! paused or interrupted download continues where it stopped.
+//!
+//! Sites throttle connections that ask too often (YouTube: "Sign in to confirm you're not a bot").
+//! Velora doesn't try to get around that. It asks less, by downloading from the details the Add
+//! dialog already fetched ([`super::info_cache`]), and when a site does push back it waits and tries
+//! again later, holding the queue's other requests to that site meanwhile.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -28,6 +33,11 @@ const MAX_JSON: usize = 64 * 1024 * 1024;
 /// Marks our progress lines among yt-dlp's other output.
 const PROGRESS_TAG: &str = "[velora-progress]";
 const FILE_TAG: &str = "[velora-file]";
+/// How long fetched details are shown again without asking the site.
+const RESOLVE_REUSE: Duration = Duration::from_secs(30 * 60);
+/// Waits before retrying after a site asked us to slow down, and after a network problem.
+const RATE_LIMIT_DELAYS: &[u64] = &[10 * 60, 20 * 60, 40 * 60, 60 * 60, 60 * 60];
+const NETWORK_DELAYS: &[u64] = &[30, 2 * 60, 5 * 60, 15 * 60, 30 * 60];
 /// Resolutions offered as separate choices, highest first.
 const MAX_CHOICES: usize = 6;
 
@@ -92,9 +102,14 @@ fn network_args(settings: &Settings) -> Vec<String> {
 }
 
 /// Ask yt-dlp what `url` offers. `Ok(None)` means yt-dlp doesn't recognise the page.
-pub async fn resolve(ytdlp: &Path, settings: &Settings, url: &Url) -> Result<Option<ResolvedMedia>, ErrorInfo> {
+pub async fn resolve(ytdlp: &Path, tools: &Tools, settings: &Settings, url: &Url) -> Result<Option<ResolvedMedia>, ErrorInfo> {
+    let known = tools.info.get(url.as_str(), RESOLVE_REUSE).and_then(|p| std::fs::read(p).ok());
+    if let Some(json) = known.and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
+        return Ok(Some(media_from_info(&json, url)));
+    }
     let mut args = vec!["--ignore-config".to_string(), "-J".into(), "--no-playlist".into(), "--no-warnings".into(), "--no-color".into()];
     args.extend(network_args(settings));
+    args.extend(js_args(tools));
     args.extend(["--".into(), url.to_string()]);
     let mut proc = ToolProcess::spawn(ytdlp, &args).map_err(|e| ErrorInfo::new("tool_run", format!("Couldn't start yt-dlp: {e}")))?;
     let mut stdout = proc.child.stdout.take().expect("piped").take(MAX_JSON as u64);
@@ -120,14 +135,39 @@ pub async fn resolve(ytdlp: &Path, settings: &Settings, url: &Url) -> Result<Opt
         if stderr.contains("Unsupported URL") {
             return Ok(None);
         }
-        return Err(readable_error(&stderr));
+        let info = readable_error(&stderr, url);
+        if info.code == RATE_LIMITED {
+            tools.cool_down(&host_key(url), now_ms() + RATE_LIMIT_DELAYS[0] as i64 * 1000);
+        }
+        return Err(info);
     }
     let json: Value =
         serde_json::from_slice(&out).map_err(|_| ErrorInfo::new("tool_run", "yt-dlp returned something Velora couldn't read."))?;
     if json.get("_type").and_then(Value::as_str) == Some("playlist") {
         return Err(ErrorInfo::new("playlist", "This link is a playlist or channel. Open a single video and copy its link instead."));
     }
+    match json.get("live_status").and_then(Value::as_str) {
+        Some("is_upcoming") => {
+            return Err(ErrorInfo::new("not_started", "This video hasn't started yet. Try again once it's available."));
+        }
+        // A live stream's links and length keep changing.
+        Some("is_live" | "post_live") => {}
+        _ => tools.info.put(url.as_str(), &out),
+    }
     Ok(Some(media_from_info(&json, url)))
+}
+
+fn js_args(tools: &Tools) -> Vec<String> {
+    tools.js_runtime().map(|r| vec!["--js-runtimes".to_string(), r]).unwrap_or_default()
+}
+
+/// The site a cooldown applies to: `youtu.be` and `music.youtube.com` are the same service.
+fn host_key(url: &Url) -> String {
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    if ["youtube.com", "youtu.be", "youtube-nocookie.com"].iter().any(|d| host == *d || host.ends_with(&format!(".{d}"))) {
+        return "youtube.com".into();
+    }
+    host.trim_start_matches("www.").to_string()
 }
 
 /// Turn yt-dlp's info JSON into a short list of choices, best first.
@@ -244,8 +284,11 @@ fn pretty_source(key: &str) -> String {
     }
 }
 
-/// The last `ERROR:` line yt-dlp printed, phrased for people.
-fn readable_error(stderr: &str) -> ErrorInfo {
+const RATE_LIMITED: &str = "rate_limited";
+const NETWORK: &str = "network";
+
+/// The last `ERROR:` line yt-dlp printed, phrased for people. The original wording goes to the log.
+fn readable_error(stderr: &str, page: &Url) -> ErrorInfo {
     let line = stderr
         .lines()
         .rev()
@@ -258,20 +301,55 @@ fn readable_error(stderr: &str) -> ErrorInfo {
         Some((_, rest)) => rest.split_once(": ").map_or(rest, |(_, m)| m),
         None => msg,
     };
+    let short: String = msg.chars().take(300).collect();
+    tracing::warn!(site = %host_key(page), detail = %short, "yt-dlp reported an error");
     let lower = msg.to_ascii_lowercase();
-    let (code, text) = if lower.contains("drm") {
+    let has = |words: &[&str]| words.iter().any(|w| lower.contains(w));
+    let site = match host_key(page).as_str() {
+        "youtube.com" => "YouTube".to_string(),
+        other => other.to_string(),
+    };
+    // Order matters: the throttling message also says "sign in" and "cookies", and nearly every
+    // YouTube error ends with advice about cookies.
+    let (code, text) = if has(&["drm"]) {
         ("drm", "This video is protected by DRM and can't be downloaded.".to_string())
-    } else if ["sign in", "login", "log in", "logged-in", "logged in", "cookies", "credentials", "private"]
-        .iter()
-        .any(|k| lower.contains(k))
-    {
-        ("sign_in", "This video is private or needs you to be signed in, so it can't be downloaded.".to_string())
-    } else if lower.contains("not available") || lower.contains("removed") || lower.contains("404") {
+    } else if has(&["not a bot", "rate-limited", "rate limit", "too many requests", "error 429"]) {
+        (RATE_LIMITED, format!("{site} is limiting requests from your internet connection. The video itself is fine."))
+    } else if has(&["confirm your age", "age-restricted", "inappropriate for some users"]) {
+        ("age_restricted", format!("{site} only shows this video to signed-in adults, so it can't be downloaded."))
+    } else if has(&["members-only", "members only", "join this channel", "available to this channel's members", "subscribers"]) {
+        ("members_only", "This video is only for paying members of the channel.".to_string())
+    } else if has(&["in your country", "in your location", "geo restrict", "geo-restrict"]) {
+        ("region", format!("{site} doesn't offer this video in your country."))
+    } else if has(&["premieres in", "will begin in", "has not started"]) {
+        ("not_started", "This video hasn't started yet. Try again once it's available.".to_string())
+    } else if has(&["private video", "video is private"]) {
+        ("private", "This video is private.".to_string())
+    } else if has(&["not available", "unavailable", "removed", "terminated", "error 404", "error 410"]) {
         ("unavailable", "This video isn't available any more.".to_string())
+    } else if has(&["sign in", "login", "log in", "logged-in", "logged in", "credentials"]) {
+        ("sign_in", format!("{site} only shows this video when you're signed in, so it can't be downloaded."))
+    } else if has(&["no space left", "errno 28", "not enough space"]) {
+        ("disk_full", "There isn't enough free space on the drive.".to_string())
+    } else if has(&[
+        "timed out",
+        "timeout",
+        "connection",
+        "getaddrinfo",
+        "name resolution",
+        "temporary failure",
+        "incompleteread",
+        "bytes read",
+        "error 500",
+        "error 502",
+        "error 503",
+        "error 504",
+    ]) {
+        (NETWORK, "The connection was interrupted.".to_string())
     } else if msg.is_empty() {
         ("tool_run", "yt-dlp couldn't read this page.".to_string())
     } else {
-        ("tool_run", msg.chars().take(300).collect())
+        ("tool_run", short)
     };
     ErrorInfo::new(code, text)
 }
@@ -281,11 +359,47 @@ fn readable_error(stderr: &str) -> ErrorInfo {
 // ---------------------------------------------------------------------------------------------------
 
 pub async fn run(env: TaskEnv, tools: std::sync::Arc<Tools>) -> TaskOutcome {
-    match run_inner(&env, &tools).await {
-        Ok(()) => TaskOutcome::Completed,
-        Err(None) => TaskOutcome::Cancelled,
-        Err(Some(info)) => TaskOutcome::Failed(info),
+    let Some(rec) = env.hooks.record(&env.id) else { return TaskOutcome::Cancelled };
+    let host = Url::parse(&rec.url).map(|u| host_key(&u)).unwrap_or_default();
+    // The queue doesn't ask a site that is pushing back. Something the user starts themselves, or
+    // that needs nothing more from the site, goes ahead.
+    if let Some(until) = tools.cooling_until(&host).filter(|_| env.auto && tools.info.get_for_download(&rec.url).is_none()) {
+        return TaskOutcome::Later {
+            at: spread(until),
+            info: ErrorInfo::new(RATE_LIMITED, "The site is limiting requests."),
+            attempt: false,
+        };
     }
+    let info = match run_inner(&env, &tools).await {
+        Ok(()) => {
+            tools.clear_cooldown(&host);
+            return TaskOutcome::Completed;
+        }
+        Err(None) => return TaskOutcome::Cancelled,
+        Err(Some(info)) => info,
+    };
+    let delays = match info.code.as_str() {
+        RATE_LIMITED => RATE_LIMIT_DELAYS,
+        NETWORK => NETWORK_DELAYS,
+        _ => {
+            // Whatever we knew about the video didn't work; ask again next time.
+            tools.info.remove(&rec.url);
+            return TaskOutcome::Failed(info);
+        }
+    };
+    let delay = delays.get(rec.auto_retries as usize).copied();
+    if info.code == RATE_LIMITED {
+        tools.cool_down(&host, now_ms() + delay.unwrap_or(RATE_LIMIT_DELAYS[0]) as i64 * 1000);
+    }
+    match delay.filter(|_| rec.auto_retries < env.settings.max_retries) {
+        Some(secs) => TaskOutcome::Later { at: spread(now_ms() + secs as i64 * 1000), info, attempt: true },
+        None => TaskOutcome::Failed(info),
+    }
+}
+
+/// Up to a minute later than `at`, so waiting downloads don't all come back at the same moment.
+fn spread(at: i64) -> i64 {
+    at + (rand::random::<f64>() * 60_000.0) as i64
 }
 
 /// `Err(None)` is a cancellation.
@@ -357,7 +471,13 @@ async fn run_inner(env: &TaskEnv, tools: &Tools) -> Result<(), Option<ErrorInfo>
         args.extend(["--referer".into(), r.clone()]);
     }
     args.extend(network_args(&env.settings));
-    args.extend(["--".into(), page.to_string()]);
+    args.extend(js_args(tools));
+    // With details at hand yt-dlp goes straight to the streams. If their links have expired it asks
+    // the site again by itself.
+    match tools.info.get_for_download(&rec.url) {
+        Some(details) => args.extend(["--load-info-json".into(), details.to_string_lossy().into_owned()]),
+        None => args.extend(["--".into(), page.to_string()]),
+    }
 
     env.live.set_single(true);
     env.live.set_total(rec.total_size);
@@ -408,7 +528,7 @@ async fn run_inner(env: &TaskEnv, tools: &Tools) -> Result<(), Option<ErrorInfo>
         return Err(None);
     }
     if !status.success() {
-        return Err(Some(readable_error(&stderr)));
+        return Err(Some(readable_error(&stderr, &page)));
     }
 
     let path = final_path
@@ -561,9 +681,34 @@ mod tests {
 
     #[test]
     fn errors_are_readable() {
-        let e = readable_error("WARNING: x\nERROR: [youtube] abc: Private video. Sign in if you've been granted access\n");
-        assert_eq!(e.code, "sign_in");
-        assert_eq!(readable_error("ERROR: [generic] Unable to download: HTTP Error 404").code, "unavailable");
-        assert_eq!(readable_error("ERROR: [vimeo] 1: The web client only works when logged-in. Use --cookies").code, "sign_in");
+        let page = Url::parse("https://www.youtube.com/watch?v=abc").unwrap();
+        let code = |line: &str| readable_error(line, &page).code;
+        // Exact wording seen on public videos; it mentions signing in and cookies but means throttling.
+        let bot = "ERROR: [youtube] DwRcSpaCOCY: Sign in to confirm you\u{2019}re not a bot. This helps protect our community. Use --cookies-from-browser or --cookies for the authentication. See  https://github.com/yt-dlp/yt-dlp/wiki/FAQ";
+        assert_eq!(code(bot), "rate_limited");
+        assert!(readable_error(bot, &page).message.starts_with("YouTube is limiting requests"));
+        assert_eq!(code("ERROR: [youtube] a: This content isn't available, try again later. The current session has been rate-limited by YouTube for up to an hour."), "rate_limited");
+        assert_eq!(code("ERROR: unable to download: HTTP Error 429: Too Many Requests"), "rate_limited");
+        assert_eq!(code("WARNING: x\nERROR: [youtube] abc: Private video. Sign in if you've been granted access\n"), "private");
+        assert_eq!(
+            code("ERROR: [youtube] a: Sign in to confirm your age. This video may be inappropriate for some users. Use --cookies"),
+            "age_restricted"
+        );
+        assert_eq!(code("ERROR: [youtube] a: Join this channel to get access to members-only content"), "members_only");
+        assert_eq!(code("ERROR: [youtube] a: The uploader has not made this video available in your country"), "region");
+        assert_eq!(code("ERROR: [youtube] a: Premieres in 5 hours"), "not_started");
+        assert_eq!(code("ERROR: [generic] Unable to download: HTTP Error 404"), "unavailable");
+        assert_eq!(code("ERROR: [vimeo] 1: The web client only works when logged-in. Use --cookies"), "sign_in");
+        assert_eq!(code("ERROR: [download] Got error: 1024 bytes read, 2048 more expected"), "network");
+        assert_eq!(code("ERROR: something new"), "tool_run");
+    }
+
+    #[test]
+    fn cooldowns_cover_the_whole_service() {
+        for u in ["https://youtu.be/a", "https://m.youtube.com/watch?v=a", "https://music.youtube.com/watch?v=a"] {
+            assert_eq!(host_key(&Url::parse(u).unwrap()), "youtube.com");
+        }
+        assert_eq!(host_key(&Url::parse("https://www.vimeo.com/1").unwrap()), "vimeo.com");
+        assert_eq!(host_key(&Url::parse("https://notyoutube.com/1").unwrap()), "notyoutube.com");
     }
 }

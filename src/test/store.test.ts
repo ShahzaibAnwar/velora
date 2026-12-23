@@ -37,6 +37,8 @@ function record(partial: Partial<DownloadRecord>): DownloadRecord {
     checksumState: "none",
     overwrite: false,
     restartPending: false,
+    autoRetries: 0,
+    keepFiles: false,
     ...partial,
   };
 }
@@ -78,5 +80,19 @@ describe("store", () => {
     expect(matchesView(record({ status: "paused" }), "downloading")).toBe(true);
     expect(matchesView(record({ status: "cancelled" }), "failed")).toBe(true);
     expect(matchesView(record({ status: "completed" }), "queued")).toBe(false);
+  });
+
+  it("gives every link that arrives while the Add dialog is open its own turn", () => {
+    const s = useStore.getState();
+    s.openAdd({ url: "https://e.com/1", browserId: "1" });
+    s.openAdd({ url: "https://e.com/2", browserId: "2" });
+    s.openAdd({ url: "https://e.com/3" });
+    s.openAdd();
+    const seen: (string | undefined)[] = [];
+    while (useStore.getState().addOpen) {
+      seen.push(useStore.getState().addPrefill?.url);
+      useStore.getState().closeAdd();
+    }
+    expect(seen).toEqual(["https://e.com/1", "https://e.com/2", "https://e.com/3"]);
   });
 });

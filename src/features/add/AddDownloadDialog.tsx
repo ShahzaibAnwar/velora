@@ -46,7 +46,13 @@ function defaultScheduleValue() {
 export function AddDownloadDialog() {
   const open = useStore((s) => s.addOpen);
   const prefill = useStore((s) => s.addPrefill);
-  const close = useStore((s) => s.closeAdd);
+  const closeAdd = useStore((s) => s.closeAdd);
+  const waiting = useStore((s) => s.addQueue.length);
+  /** Close the dialog, telling a browser that sent the link whether to give up its own copy. */
+  const close = (added = false) => {
+    if (prefill?.browserId) api.browserAddReviewed(prefill.browserId, added).catch(() => {});
+    closeAdd();
+  };
   const settings = useStore((s) => s.settings);
 
   const [text, setText] = useState("");
@@ -237,7 +243,7 @@ export function AddDownloadDialog() {
   const finish = (count: number) => {
     const verb = when === "now" ? "Started" : when === "queue" ? "Added to queue" : "Scheduled";
     toast.success(count === 1 ? verb : `${verb}: ${count} downloads`, count === 1 && single ? fileName || nameFromUrl(single) : undefined);
-    close();
+    close(true);
   };
 
   const add = useCallback(
@@ -342,7 +348,7 @@ export function AddDownloadDialog() {
     <Dialog
       open={open}
       onOpenChange={(o) => !o && close()}
-      title={batch ? `Add ${urls.length} downloads` : "Add download"}
+      title={batch ? `Add ${urls.length} downloads` : waiting ? `Add download (${waiting} more waiting)` : "Add download"}
       width={600}
       icon={
         <div className="mt-0.5 grid size-9 place-items-center rounded-xl bg-[linear-gradient(135deg,var(--accent),var(--accent-2))] text-on-accent shadow-md">
@@ -355,7 +361,7 @@ export function AddDownloadDialog() {
             <span className="mr-auto hidden items-center gap-1.5 text-[11.5px] text-subtle sm:flex">
               <Kbd>Ctrl</Kbd>+<Kbd>Enter</Kbd> to add
             </span>
-            <Button variant="ghost" onClick={close}>
+            <Button variant="ghost" onClick={() => close()}>
               Cancel
             </Button>
             <Button variant="primary" onClick={submit} disabled={busy || urls.length === 0} data-testid="add-submit">

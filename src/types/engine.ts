@@ -56,6 +56,10 @@ export interface DownloadRecord {
   checksumState: ChecksumState;
   overwrite: boolean;
   restartPending: boolean;
+  /** Automatic retries used since the user last started it. A scheduled record with an error is waiting to retry. */
+  autoRetries: number;
+  /** A finished torrent that was started again: its files are never deleted. */
+  keepFiles: boolean;
 }
 
 export type StartMode = { mode: "now" } | { mode: "queue" } | { mode: "paused" } | { mode: "schedule"; at: number };
@@ -219,6 +223,15 @@ export interface Settings {
 }
 
 export type ClearScope = "completed" | "failed" | "finished";
+
+/** A link a browser sent for review. */
+export interface BrowserAdd {
+  id: string;
+  url: string;
+  referrer: string | null;
+  filename: string | null;
+  pageTitle: string | null;
+}
 
 export interface AppInfo {
   version: string;

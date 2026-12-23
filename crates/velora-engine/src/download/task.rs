@@ -51,6 +51,8 @@ pub struct TaskEnv {
     pub cancel: CancellationToken,
     pub hooks: Arc<dyn TaskHooks>,
     pub write_fault: Option<WriteFault>,
+    /// Started by the queue rather than by the user.
+    pub auto: bool,
 }
 
 #[derive(Debug)]
@@ -58,6 +60,12 @@ pub enum TaskOutcome {
     Completed,
     Cancelled,
     Failed(ErrorInfo),
+    /// Not now: try again at `at` (Unix ms). `attempt` counts towards the retry budget.
+    Later {
+        at: i64,
+        info: ErrorInfo,
+        attempt: bool,
+    },
 }
 
 #[derive(Debug)]

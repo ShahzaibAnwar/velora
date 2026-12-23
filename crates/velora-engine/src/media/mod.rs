@@ -4,6 +4,7 @@
 //! through yt-dlp ([`ytdlp`]). A resolver never logs in, never uses the browser's cookies and never
 //! touches DRM-protected media.
 
+pub mod info_cache;
 pub mod x;
 pub mod ytdlp;
 
