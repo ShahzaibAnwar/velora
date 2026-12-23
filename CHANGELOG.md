@@ -26,6 +26,8 @@ All notable changes to Velora are documented here. The format follows
 
 ### Fixed
 - Torrents ignored the global speed limit.
+- While a torrent checked the data on disk, the amount checked was shown as downloaded, so it could look
+  nearly finished and then drop back.
 - A file that failed its checksum was still announced as "Download complete".
 - Choosing Low priority while adding a download had no effect.
 - Pressing Enter on a button could also open the selected file.

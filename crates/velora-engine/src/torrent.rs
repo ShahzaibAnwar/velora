@@ -17,7 +17,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use librqbit::api::TorrentIdOrHash;
 use librqbit::limits::LimitsConfig;
-use librqbit::{AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, Magnet, Session, SessionOptions, TorrentStatsState};
+use librqbit::{
+    AddTorrent, AddTorrentOptions, AddTorrentResponse, DhtSessionConfig, Magnet, Session, SessionOptions, TorrentStats, TorrentStatsState,
+};
 use tokio::sync::OnceCell;
 use url::Url;
 
@@ -384,6 +386,8 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
 
     env.live.set_single(true);
     env.live.set_total(Some(wanted));
+    // Shown while what is on disk gets checked.
+    env.live.set_single_bytes(rec.downloaded.min(wanted));
     let mut last = None::<u64>;
     let mut tick = tokio::time::interval(TICK);
     let outcome = loop {
@@ -401,6 +405,7 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
         if let Some(e) = &st.error {
             break Err(Some(torrent_error(e)));
         }
+        let Some(shown) = progress(&st, wanted) else { continue };
         let done = st.progress_bytes;
         // Pieces found on disk while checking aren't network traffic.
         if matches!(st.state, TorrentStatsState::Live) {
@@ -409,8 +414,6 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
             env.global_limit.spend(received as usize);
         }
         last = Some(done);
-        // librqbit counts whole pieces, which can reach into files that weren't chosen.
-        let shown = if st.total_bytes == wanted { done } else { (done as u128 * wanted as u128 / st.total_bytes.max(1) as u128) as u64 };
         env.live.set_single_bytes(shown);
         let peers = st
             .live
@@ -436,9 +439,38 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
     Ok(())
 }
 
+/// How much of the `wanted` bytes is downloaded, or `None` when librqbit doesn't know. While it checks
+/// what is on disk, `progress_bytes` is what has been checked, not what is there.
+fn progress(st: &TorrentStats, wanted: u64) -> Option<u64> {
+    let unknown = matches!(st.state, TorrentStatsState::Initializing { .. }) || (st.total_bytes == 0 && wanted > 0);
+    // It counts whole pieces, which can reach into files that weren't chosen.
+    (!unknown).then(|| match st.total_bytes == wanted {
+        true => st.progress_bytes,
+        false => (st.progress_bytes as u128 * wanted as u128 / st.total_bytes.max(1) as u128) as u64,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checking_is_not_progress() {
+        let st = |state, progress_bytes, total_bytes| TorrentStats {
+            state,
+            file_progress: Vec::new(),
+            error: None,
+            progress_bytes,
+            uploaded_bytes: 0,
+            total_bytes,
+            finished: false,
+            live: None,
+        };
+        assert_eq!(progress(&st(TorrentStatsState::Initializing { paused: false }, 900, 1000), 1000), None);
+        assert_eq!(progress(&st(TorrentStatsState::Live, 0, 0), 1000), None, "piece list not available");
+        assert_eq!(progress(&st(TorrentStatsState::Live, 400, 1000), 1000), Some(400));
+        assert_eq!(progress(&st(TorrentStatsState::Live, 600, 1200), 1000), Some(500), "scaled to the chosen files");
+    }
 
     const MAGNET: &str =
         "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Big+Buck+Bunny&tr=udp%3A%2F%2Fexplodie.org%3A6969";
