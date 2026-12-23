@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { api, listen, onFilesDropped, toError } from "@/lib/api";
 import { useStore } from "@/lib/store";
 import { toast } from "@/lib/toast";
-import type { EngineEvent } from "@/types/engine";
+import type { EngineEvent, WhenDone } from "@/types/engine";
 
 export interface ApprovalRequest {
   origin: string;
@@ -33,6 +33,15 @@ export function useBackendEvents(onApproval: (req: ApprovalRequest) => void) {
         .catch(() => {});
     sub<null>("bridge://add", takeBrowserAdds).then(takeBrowserAdds);
     sub<ApprovalRequest>("bridge://approval", onApproval);
+    sub<WhenDone>("app://when-done", (whenDone) => useStore.setState({ whenDone }));
+    api.getWhenDone().then((whenDone) => useStore.setState({ whenDone })).catch(() => {});
+    // A click on a notification.
+    sub<string>("app://select", (id) => {
+      const s = useStore.getState();
+      if (!s.downloads[id]) return;
+      s.setView("all");
+      s.select(id);
+    });
     sub<null>("app://add", () => useStore.getState().openAdd());
     sub<{ urls: string[] }>("app://urls", ({ urls }) => useStore.getState().openAdd(urls.length === 1 ? { url: urls[0] } : { urls }));
 

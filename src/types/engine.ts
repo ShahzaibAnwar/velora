@@ -104,6 +104,12 @@ export interface ProbeInfo {
   files?: { path: string; size: number }[];
 }
 
+/** What to do once all downloads are finished; `secondsLeft` is set while counting down. */
+export interface WhenDone {
+  action: "nothing" | "quit" | "sleep" | "shutDown";
+  secondsLeft: number | null;
+}
+
 /** Whether Windows opens magnet links and .torrent files with Velora. */
 export interface FileTypes {
   supported: boolean;

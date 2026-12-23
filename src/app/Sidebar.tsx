@@ -22,6 +22,7 @@ import { cn } from "@/lib/cn";
 import { formatSpeed } from "@/lib/format";
 import { matchesView, useStore, type View } from "@/lib/store";
 
+import { whenDoneHint } from "../features/queue/WhenDone";
 import { useSaveSettings } from "../features/settings/useSaveSettings";
 
 export function Logo({ size = 30 }: { size?: number }) {
@@ -95,6 +96,7 @@ export function Sidebar() {
   const activeCount = useStore((s) => Object.keys(s.progress).length);
   const settings = useStore((s) => s.settings);
   const save = useSaveSettings();
+  const hint = whenDoneHint[useStore((s) => s.whenDone.action)];
 
   const counts = useMemo(() => {
     const list = Object.values(downloads);
@@ -140,6 +142,11 @@ export function Sidebar() {
           <div className="min-w-0 flex-1">
             <p className="text-[12px] font-semibold">{activeCount > 0 ? `${activeCount} downloading` : "Idle"}</p>
             <p className="text-[11px] text-muted tabular">{activeCount > 0 ? formatSpeed(totalSpeed) : "Ready for new links"}</p>
+            {hint && (
+              <button onClick={() => setView("queued")} className="text-left text-[11px] font-semibold text-accent hover:underline">
+                {hint}
+              </button>
+            )}
           </div>
           <Tooltip content={`Theme: ${settings?.theme ?? "system"} (click to change)`}>
             <button onClick={cycleTheme} className="grid size-8 place-items-center rounded-lg text-muted transition hover:bg-hover hover:text-fg" aria-label="Change theme">

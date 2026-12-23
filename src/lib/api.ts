@@ -19,6 +19,7 @@ import type {
   Settings,
   Stats,
   ToolSetup,
+  WhenDone,
 } from "@/types/engine";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -91,6 +92,8 @@ export const api = {
   setClipboard: (text: string) => invoke<void>("set_clipboard", { text }),
   fileTypesStatus: () => invoke<FileTypes>("file_types_status"),
   registerFileTypes: () => invoke<void>("register_file_types"),
+  getWhenDone: () => invoke<WhenDone>("get_when_done"),
+  setWhenDone: (action: WhenDone["action"]) => invoke<WhenDone>("set_when_done", { action }),
   quit: () => invoke<void>("quit_app"),
 
   nativeMessagingStatus: () => invoke<NativeMessagingStatus>("native_messaging_status"),

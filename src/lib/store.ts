@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import type { DownloadRecord, EngineEvent, ProgressUpdate, Settings, Stats } from "@/types/engine";
+import type { DownloadRecord, EngineEvent, ProgressUpdate, Settings, Stats, WhenDone } from "@/types/engine";
 
 export type View =
   | "dashboard"
@@ -40,6 +40,7 @@ interface State {
   stats: Stats | null;
   settings: Settings | null;
   queuePaused: boolean;
+  whenDone: WhenDone;
   view: View;
   categoryFilter: string | null;
   search: string;
@@ -83,6 +84,7 @@ export const useStore = create<State>((set) => ({
   stats: null,
   settings: null,
   queuePaused: false,
+  whenDone: { action: "nothing", secondsLeft: null },
   view: "dashboard",
   categoryFilter: null,
   search: "",

@@ -14,6 +14,8 @@ import type { DownloadRecord, Priority } from "@/types/engine";
 
 import { DownloadList } from "../downloads/DownloadList";
 
+import { WhenDoneSelect } from "./WhenDone";
+
 function QueueRow({
   record,
   index,
@@ -143,6 +145,7 @@ export function QueuePage() {
           />
           at once
         </div>
+        <WhenDoneSelect />
         <Button size="sm" variant={queuePaused ? "primary" : "secondary"} icon={queuePaused ? <Play size={14} /> : <Pause size={14} />} onClick={() => (queuePaused ? actions.resumeAll() : actions.pauseAll())}>
           {queuePaused ? "Resume queue" : "Pause queue"}
         </Button>

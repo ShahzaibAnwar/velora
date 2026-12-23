@@ -76,3 +76,19 @@ async fn verify_refuses_other_hashes() {
     assert!(e.get(&id).unwrap().checksum.is_none(), "an MD5 isn't recorded as a mismatch");
     e.verify_checksum(&id, Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into())).await.unwrap();
 }
+
+/// What "shut down when finished" waits for.
+#[tokio::test]
+async fn busy_means_something_will_still_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path()).await;
+    assert!(!e.busy());
+    add(&e, "later", Priority::Normal, StartMode::Schedule(i64::MAX / 2));
+    add(&e, "paused", Priority::Normal, StartMode::Paused);
+    assert!(!e.busy(), "a start next week or a paused download is nothing to wait for");
+    let queued = add(&e, "queued", Priority::Normal, StartMode::Queue);
+    assert!(!e.busy(), "the queue is paused");
+    // Nothing answers on this port, so it retries for a while before failing.
+    e.resume(&queued).unwrap();
+    assert!(e.busy());
+}

@@ -52,6 +52,11 @@ fn save_window_state(app: &AppHandle) {
 
 /// Stop downloads cleanly (saving checkpoints), then exit.
 pub fn request_quit(app: &AppHandle) {
+    quit_after(app, || {});
+}
+
+/// Like `request_quit`, running `last` once all progress is saved.
+pub(crate) fn quit_after(app: &AppHandle, last: impl FnOnce() + Send + 'static) {
     let state = app.state::<AppState>();
     if state.quitting.swap(true, Ordering::AcqRel) {
         return;
@@ -61,6 +66,7 @@ pub fn request_quit(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         engine.shutdown().await;
+        last();
         app.exit(0);
     });
 }
@@ -120,6 +126,7 @@ pub fn run() {
             let prefs = Arc::new(RwLock::new(velora_engine::Settings::default()));
             let sink = events::make_sink(handle.clone(), prefs.clone());
             let config = EngineConfig::new(Some(db_path.clone()), download_dir, sink).with_data_dir(data_dir.clone());
+            events::setup_notifications(&handle);
             let engine = tauri::async_runtime::block_on(Engine::open(config))
                 .map_err(|e| format!("Velora couldn't open its database: {}", e.message))?;
             let settings = engine.settings();
@@ -149,6 +156,7 @@ pub fn run() {
             #[cfg(windows)]
             bridge::server::start(handle.clone(), bridge);
             system::clipboard::start(handle.clone(), clipboard);
+            system::when_done::start(handle.clone());
             system::tray::create(app)?;
             if let Err(e) = commands::app::apply_autostart(&handle, settings.launch_on_startup) {
                 tracing::warn!(error = %e.message, "autostart sync failed");
@@ -245,6 +253,8 @@ pub fn run() {
             commands::app::read_clipboard,
             commands::app::set_clipboard,
             commands::app::quit_app,
+            commands::app::get_when_done,
+            commands::app::set_when_done,
             commands::browser::native_messaging_status,
             commands::browser::register_native_messaging,
             commands::browser::unregister_native_messaging,

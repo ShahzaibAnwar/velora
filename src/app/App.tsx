@@ -19,6 +19,7 @@ import { DialogHost } from "../features/downloads/DialogHost";
 import { DownloadList } from "../features/downloads/DownloadList";
 import { HistoryPage } from "../features/history/HistoryPage";
 import { QueuePage } from "../features/queue/QueuePage";
+import { WhenDoneCountdown } from "../features/queue/WhenDone";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { useAppearance } from "../hooks/useAppearance";
 import { useBackendEvents, type ApprovalRequest } from "../hooks/useBackendEvents";
@@ -92,6 +93,7 @@ export function App() {
         <AddDownloadDialog />
         <DialogHost />
         <ClearDialog />
+        <WhenDoneCountdown />
         <Toaster />
         <Dialog
           open={Boolean(pending)}

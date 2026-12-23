@@ -27,7 +27,7 @@ use crate::model::*;
 use crate::net::probe::name_from_url;
 use crate::net::{build_client, probe, RateLimiter};
 use crate::security::{confine, parse_download_url, redact_url, sanitize_file_name, unique_file_name, validate_dest_dir};
-use crate::settings::{Settings, MAX_CONNECTIONS};
+use crate::settings::{Settings, TimeWindow, MAX_CONNECTIONS};
 use crate::storage::Store;
 use crate::tools::Tools;
 use crate::torrent::{self, TorrentHub};
@@ -139,6 +139,12 @@ pub struct Engine {
 }
 
 const GLOBAL_HISTORY: usize = 120;
+
+/// Whether the queue may start downloads at this time of day.
+fn in_window(window: &TimeWindow) -> bool {
+    let local = Local::now();
+    !window.enabled || window.contains(local.weekday().num_days_from_sunday() as u8, local.hour() * 60 + local.minute())
+}
 
 impl Engine {
     /// Open the database, recover downloads interrupted by a crash or shutdown, and start the
@@ -278,6 +284,20 @@ impl Engine {
         s.queue_paused = self.inner.queue_paused.load(Ordering::Acquire);
         s.effective_speed_limit = self.inner.global_limit.rate();
         s
+    }
+
+    /// Whether downloads are running or will start without the user doing anything: queued ones the
+    /// queue may start now, and failed ones waiting for an automatic retry.
+    pub fn busy(&self) -> bool {
+        if !self.inner.running.lock().unwrap().is_empty() {
+            return true;
+        }
+        let queue_runs = !self.inner.queue_paused.load(Ordering::Acquire) && in_window(&self.settings().queue_window);
+        self.inner.records.lock().unwrap().values().any(|r| match r.status {
+            DownloadStatus::Queued => queue_runs,
+            DownloadStatus::Scheduled => r.error.is_some(),
+            s => s.is_running(),
+        })
     }
 
     // -- Settings --------------------------------------------------------------------------------
@@ -1483,9 +1503,7 @@ impl Inner {
             let s = self.settings.read().unwrap();
             (s.max_active as usize, s.queue_window.clone())
         };
-        let local = Local::now();
-        let in_window =
-            !window.enabled || window.contains(local.weekday().num_days_from_sunday() as u8, local.hour() * 60 + local.minute());
+        let in_window = in_window(&window);
         if !in_window {
             let auto: Vec<String> = self.running.lock().unwrap().iter().filter(|(_, r)| r.auto).map(|(id, _)| id.clone()).collect();
             for id in auto {

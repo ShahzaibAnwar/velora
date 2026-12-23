@@ -7,6 +7,7 @@ use velora_engine::{ErrorInfo, Settings};
 
 use super::CmdResult;
 use crate::state::AppState;
+use crate::system::when_done::{self, WhenDone};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +102,17 @@ pub fn read_clipboard(app: AppHandle) -> String {
 #[tauri::command]
 pub fn set_clipboard(app: AppHandle, text: String) -> CmdResult<()> {
     app.clipboard().write_text(text).map_err(|e| ErrorInfo::new("clipboard", e.to_string()))
+}
+
+#[tauri::command]
+pub fn get_when_done() -> WhenDone {
+    when_done::get()
+}
+
+/// Choose what happens once all downloads are finished.
+#[tauri::command]
+pub fn set_when_done(app: AppHandle, action: when_done::Action) -> WhenDone {
+    when_done::set(&app, action)
 }
 
 #[tauri::command]

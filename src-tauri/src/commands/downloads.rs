@@ -1,4 +1,4 @@
-use tauri::State;
+use tauri::{Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use velora_engine::{
     AddCheck, AddRequest, Category, ClearScope, DownloadDetails, DownloadRecord, DownloadStatus, ErrorInfo, Priority, ProbeInfo, Stats,
@@ -185,8 +185,12 @@ pub fn import_downloads(state: State<'_, AppState>, path: String) -> CmdResult<u
 /// Open a finished file with its default program. Only files Velora downloaded can be opened, and
 /// the shell applies its usual security prompts.
 #[tauri::command]
-pub fn open_file(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    let rec = state.engine.get(&id).ok_or_else(|| ErrorInfo::new("not_found", "That download no longer exists."))?;
+pub fn open_file(app: tauri::AppHandle, id: String) -> CmdResult<()> {
+    open(&app, &id)
+}
+
+pub(crate) fn open(app: &tauri::AppHandle, id: &str) -> CmdResult<()> {
+    let rec = app.state::<AppState>().engine.get(id).ok_or_else(|| ErrorInfo::new("not_found", "That download no longer exists."))?;
     if rec.status != DownloadStatus::Completed {
         return Err(ErrorInfo::new("invalid_state", "The file isn't finished yet."));
     }
@@ -198,8 +202,12 @@ pub fn open_file(app: tauri::AppHandle, state: State<'_, AppState>, id: String) 
 }
 
 #[tauri::command]
-pub fn show_in_folder(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    let rec = state.engine.get(&id).ok_or_else(|| ErrorInfo::new("not_found", "That download no longer exists."))?;
+pub fn show_in_folder(app: tauri::AppHandle, id: String) -> CmdResult<()> {
+    reveal(&app, &id)
+}
+
+pub(crate) fn reveal(app: &tauri::AppHandle, id: &str) -> CmdResult<()> {
+    let rec = app.state::<AppState>().engine.get(id).ok_or_else(|| ErrorInfo::new("not_found", "That download no longer exists."))?;
     let target = rec.target_path();
     let part = velora_engine::download::checkpoint::part_path(&target);
     let reveal = [target.clone(), part].into_iter().find(|p| p.exists());

@@ -16,6 +16,7 @@ import type {
   SegmentView,
   Settings,
   Stats,
+  WhenDone,
 } from "@/types/engine";
 
 type Handler = (payload: unknown) => void;
@@ -98,6 +99,7 @@ function seed() {
   for (const r of list) records.set(r.id, r);
 }
 
+let whenDone: WhenDone = { action: "nothing", secondsLeft: null };
 let settings: Settings = {
   launchOnStartup: false,
   startMinimized: false,
@@ -225,6 +227,11 @@ if (typeof window !== "undefined") {
       browserAdd(url: string) {
         browserInbox.push({ id: `browser-${browserInbox.length + 1}`, url, referrer: null, filename: null, pageTitle: null });
         emit("bridge://add", null);
+      },
+      /** Plays the countdown that follows the last download. */
+      finish() {
+        whenDone = { ...whenDone, secondsLeft: 60 };
+        emit("app://when-done", { ...whenDone });
       },
     },
   });
@@ -403,6 +410,12 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       case "unregister_native_messaging":
         nm.browsers.forEach((b) => (b.registered = false));
         return { ...nm };
+      case "get_when_done":
+        return { ...whenDone };
+      case "set_when_done":
+        whenDone = { action: a.action, secondsLeft: null };
+        emit("app://when-done", { ...whenDone });
+        return { ...whenDone };
       case "file_types_status":
         return { supported: true, magnet: false, torrent: false };
       case "replace_link": {
