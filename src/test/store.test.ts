@@ -95,4 +95,20 @@ describe("store", () => {
     }
     expect(seen).toEqual(["https://e.com/1", "https://e.com/2", "https://e.com/3"]);
   });
+
+  it("selects ranges from the last picked download", () => {
+    const s = useStore.getState();
+    s.setSelection([]);
+    s.setVisible(["a", "b", "c", "d", "e"]);
+    s.toggleSelected("b");
+    s.selectRange("d");
+    expect([...useStore.getState().selection].sort()).toEqual(["b", "c", "d"]);
+    s.toggleSelected("c");
+    expect([...useStore.getState().selection].sort()).toEqual(["b", "d"]);
+    // A download that leaves the list is no longer part of the selection.
+    s.setVisible(["a", "b", "c"]);
+    expect([...useStore.getState().selection]).toEqual(["b"]);
+    s.applyEvent({ type: "removed", ids: ["b"] });
+    expect(useStore.getState().selection.size).toBe(0);
+  });
 });

@@ -588,6 +588,30 @@ impl Engine {
         self.resume(id)
     }
 
+    /// Put downloads (back) into the queue, so any number of them can be started or retried without all
+    /// running at once. Running and finished ones are left alone. Returns how many were queued.
+    pub fn enqueue(&self, ids: &[String]) -> usize {
+        let mut count = 0;
+        for id in ids {
+            let Some(rec) = self.get(id) else { continue };
+            if rec.status.is_running() || matches!(rec.status, DownloadStatus::Completed | DownloadStatus::Queued) {
+                continue;
+            }
+            self.inner.reclaim_name(id);
+            let pos = self.inner.queue_position_for(rec.priority);
+            self.inner.update(id, &mut |r| {
+                r.status = DownloadStatus::Queued;
+                r.queue_pos = pos;
+                r.scheduled_at = None;
+                r.error = None;
+                r.auto_retries = 0;
+            });
+            count += 1;
+        }
+        self.inner.wake.notify_one();
+        count
+    }
+
     /// Discard partial data and download again from the beginning.
     pub fn restart(&self, id: &str) -> Result<(), ErrorInfo> {
         if self.inner.stop_running(id, StopReason::Restart) {
@@ -865,6 +889,19 @@ impl Engine {
         if rec.status != DownloadStatus::Completed {
             return Err(ErrorInfo::new("invalid_state", "Checksums can be computed once the download has finished."));
         }
+        if expected.as_deref().map(str::trim).is_some_and(|e| !e.is_empty() && (e.len() != 64 || !e.bytes().all(|b| b.is_ascii_hexdigit())))
+        {
+            return Err(ErrorInfo::new(
+                "invalid_checksum",
+                "A SHA-256 checksum is 64 hexadecimal characters. Shorter ones are usually MD5 or SHA-1.",
+            ));
+        }
+        if rec.target_path().is_dir() {
+            return Err(ErrorInfo::new(
+                "folder",
+                "This download is a folder, so it has no single checksum. BitTorrent already verified every piece.",
+            ));
+        }
         let actual = sha256_file(rec.target_path()).await.map_err(|e| ErrorInfo::new("io", format!("Couldn't read the file: {e}")))?;
         let expected = expected.map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()).or(rec.checksum.clone());
         if let Some(exp) = expected {
@@ -1129,14 +1166,34 @@ impl Inner {
         }
     }
 
-    /// High priority goes to the front of the queue, everything else to the back.
+    /// Where a new arrival joins the queue: high priority at the front, low at the back, and normal
+    /// behind everything except the low-priority downloads waiting at the end.
     fn queue_position_for(&self, priority: Priority) -> i64 {
-        let records = self.records.lock().unwrap();
-        let positions = records.values().filter(|r| !r.status.is_finished()).map(|r| r.queue_pos);
-        match priority {
-            Priority::High => positions.min().map_or(0, |m| m - 1),
-            _ => positions.max().map_or(0, |m| m + 1),
+        let mut moved = Vec::new();
+        let position = {
+            let mut records = self.records.lock().unwrap();
+            let waiting = || records.values().filter(|r| !r.status.is_finished());
+            match priority {
+                Priority::High => waiting().map(|r| r.queue_pos).min().map_or(0, |m| m - 1),
+                Priority::Low => waiting().map(|r| r.queue_pos).max().map_or(0, |m| m + 1),
+                Priority::Normal => {
+                    let last = waiting().filter(|r| r.priority != Priority::Low).map(|r| r.queue_pos).max();
+                    let position = last.map_or_else(|| waiting().map(|r| r.queue_pos).min().unwrap_or(0), |m| m + 1);
+                    for r in records.values_mut().filter(|r| !r.status.is_finished() && r.queue_pos >= position) {
+                        r.queue_pos += 1;
+                        moved.push(r.clone());
+                    }
+                    position
+                }
+            }
+        };
+        if let Err(e) = self.store.upsert_many(&moved) {
+            tracing::error!(error = %e.message, "failed to persist the queue order");
         }
+        for record in moved {
+            self.emit(EngineEvent::Upserted { record });
+        }
+        position
     }
 
     fn update(&self, id: &str, f: &mut dyn FnMut(&mut DownloadRecord)) {

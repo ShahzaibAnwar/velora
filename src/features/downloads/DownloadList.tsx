@@ -1,16 +1,17 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence } from "motion/react";
-import { CheckCircle2, CircleAlert, Clock3, Download, Inbox, Plus, Search, Trash2 } from "lucide-react";
+import { CheckCircle2, CircleAlert, Clock3, Download, Inbox, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/feedback";
 import { Select } from "@/components/ui/inputs";
-import { clearRecords, useClearDialog, withPartialData } from "@/lib/actions";
+import { bulk, clearRecords, useClearDialog, withPartialData } from "@/lib/actions";
 import { categoryMeta } from "@/lib/fileTypes";
 import { matchesSearch, matchesView, useStore, type View } from "@/lib/store";
 import type { Category, DownloadRecord } from "@/types/engine";
 
 import { DownloadCard } from "./DownloadCard";
+import { SelectionBar } from "./SelectionBar";
 
 type Sort = "newest" | "oldest" | "name" | "size";
 
@@ -50,6 +51,12 @@ export function DownloadList({ view, category }: { view: View; category?: Catego
   const items = useFiltered(view, category ?? null);
   const sorted = useMemo(() => [...items].sort((a, b) => statusRank(a) - statusRank(b) || sorters[sort](a, b)), [items, sort]);
 
+  const setVisible = useStore((s) => s.setVisible);
+  const ids = sorted.map((r) => r.id).join();
+  useEffect(() => setVisible(ids ? ids.split(",") : []), [ids, setVisible]);
+  useEffect(() => () => setVisible([]), [setVisible]);
+  const retryable = sorted.filter((r) => r.status === "failed");
+
   // Only what is listed: a search narrows it. Ask first when that would delete partial data.
   const clear = () => (withPartialData(sorted).length ? useClearDialog.getState().ask(sorted) : clearRecords(sorted));
 
@@ -60,7 +67,7 @@ export function DownloadList({ view, category }: { view: View; category?: Catego
       : (empty[view] ?? empty.all!);
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="relative flex h-full flex-col">
       <div className="flex items-center gap-3 px-7 pb-3">
         <p className="text-[12.5px] font-medium text-muted tabular">
           {sorted.length} item{sorted.length === 1 ? "" : "s"}
@@ -69,6 +76,11 @@ export function DownloadList({ view, category }: { view: View; category?: Catego
           {view === "completed" && sorted.length > 0 && (
             <Button size="sm" variant="ghost" icon={<Trash2 size={14} />} onClick={clear}>
               Clear list
+            </Button>
+          )}
+          {view === "failed" && retryable.length > 0 && (
+            <Button size="sm" variant="secondary" icon={<RefreshCw size={14} />} onClick={() => bulk.start(retryable)}>
+              {retryable.length === 1 ? "Retry" : `Retry all ${retryable.length}`}
             </Button>
           )}
           {view === "failed" && sorted.length > 0 && (
@@ -114,6 +126,7 @@ export function DownloadList({ view, category }: { view: View; category?: Catego
           </div>
         )}
       </div>
+      <SelectionBar />
     </div>
   );
 }

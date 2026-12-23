@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use tauri::window::{ProgressBarState, ProgressBarStatus};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
-use velora_engine::{EngineEvent, EventSink, ProgressUpdate, Settings};
+use velora_engine::{ChecksumState, EngineEvent, EventSink, ProgressUpdate, Settings};
 
 pub const ENGINE_EVENT: &str = "engine://event";
 
@@ -21,7 +21,10 @@ pub fn make_sink(app: AppHandle, prefs: Arc<RwLock<Settings>>) -> EventSink {
                 update_tray_tooltip(&app, items.len(), *total_speed);
             }
             EngineEvent::Completed { record } => {
-                if prefs.read().unwrap().notify_on_complete {
+                if record.checksum_state == ChecksumState::Mismatch {
+                    // Worth knowing even with notifications off: the file isn't what was expected.
+                    notify(&app, "Checksum doesn't match", &format!("{} may be damaged or a different version.", record.file_name));
+                } else if prefs.read().unwrap().notify_on_complete {
                     notify(&app, "Download complete", &record.file_name);
                 }
             }

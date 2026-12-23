@@ -66,6 +66,12 @@ pub fn resume_download(state: State<'_, AppState>, id: String) -> CmdResult<()> 
     state.engine.resume(&id)
 }
 
+/// Start or retry several downloads through the queue. Returns how many were queued.
+#[tauri::command]
+pub fn enqueue_downloads(state: State<'_, AppState>, ids: Vec<String>) -> usize {
+    state.engine.enqueue(&ids)
+}
+
 #[tauri::command]
 pub fn restart_download(state: State<'_, AppState>, id: String) -> CmdResult<()> {
     state.engine.restart(&id)

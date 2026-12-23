@@ -21,6 +21,9 @@ export const DownloadCard = memo(function DownloadCard({ id, queueIndex }: { id:
   const record = useStore((s) => s.downloads[id]);
   const progress = useStore((s) => s.progress[id]);
   const selected = useStore((s) => s.selectedId === id);
+  const picked = useStore((s) => s.selection.has(id));
+  const picking = useStore((s) => s.selection.size > 0);
+  const toggleSelected = useStore((s) => s.toggleSelected);
   const completedAt = useStore((s) => s.justCompleted[id]);
   const select = useStore((s) => s.select);
   const [celebrate, setCelebrate] = useState(false);
@@ -68,11 +71,19 @@ export const DownloadCard = memo(function DownloadCard({ id, queueIndex }: { id:
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.16 } }}
       transition={{ type: "spring", stiffness: 380, damping: 34 }}
-      onClick={() => select(selected ? null : id)}
+      onClick={(e) => {
+        const s = useStore.getState();
+        if (e.shiftKey) {
+          window.getSelection()?.removeAllRanges();
+          s.selectRange(id);
+        } else if (e.ctrlKey || e.metaKey) s.toggleSelected(id);
+        else select(selected ? null : id);
+      }}
+      aria-selected={picked}
       onDoubleClick={() => record.status === "completed" && actions.openFile(id)}
       className={cn(
         "group relative overflow-hidden rounded-[var(--radius-card)] border bg-card transition-[border-color,box-shadow,background] duration-200",
-        selected ? "border-[color-mix(in_oklab,var(--accent)_55%,transparent)] shadow-[var(--glow)]" : "border-line hover:border-line-strong hover:shadow-md",
+        selected || picked ? "border-[color-mix(in_oklab,var(--accent)_55%,transparent)] shadow-[var(--glow)]" : "border-line hover:border-line-strong hover:shadow-md",
       )}
       style={{ padding: "var(--row-pad) calc(var(--row-pad) + 2px)" }}
       data-testid="download-card"
@@ -90,8 +101,27 @@ export const DownloadCard = memo(function DownloadCard({ id, queueIndex }: { id:
       </AnimatePresence>
 
       <div className="relative flex items-center gap-3.5">
-        <div className="relative">
+        <div className="group/icon relative">
           <FileIcon category={record.category} />
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={picked}
+            aria-label={`Select ${record.fileName}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (e.shiftKey) useStore.getState().selectRange(id);
+              else toggleSelected(id);
+            }}
+            className={cn(
+              "absolute inset-0 grid place-items-center rounded-[inherit] opacity-0 transition focus-visible:opacity-100 group-hover/icon:opacity-100",
+              (picked || picking) && "opacity-100",
+            )}
+          >
+            <span className={cn("grid size-5.5 place-items-center rounded-[7px] border shadow-md", picked ? "border-transparent bg-[var(--accent)] text-on-accent" : "border-line-strong bg-card")}>
+              {picked && <Check size={14} strokeWidth={3} />}
+            </span>
+          </button>
           <AnimatePresence>
             {celebrate && (
               <motion.span

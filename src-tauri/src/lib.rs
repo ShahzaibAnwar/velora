@@ -201,6 +201,7 @@ pub fn run() {
             commands::downloads::add_download,
             commands::downloads::pause_download,
             commands::downloads::resume_download,
+            commands::downloads::enqueue_downloads,
             commands::downloads::restart_download,
             commands::downloads::cancel_download,
             commands::downloads::remove_downloads,

@@ -53,6 +53,11 @@ impl RateLimiter {
         (s.tokens < 0.0).then(|| Duration::from_secs_f64(-s.tokens / rate))
     }
 
+    /// Count bytes another engine already received, so downloads sharing this limiter make room.
+    pub fn spend(&self, n: usize) {
+        self.reserve(n);
+    }
+
     pub async fn acquire(&self, n: usize) {
         if let Some(wait) = self.reserve(n) {
             tokio::time::sleep(wait).await;

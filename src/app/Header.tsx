@@ -68,7 +68,7 @@ function Notifications() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[12.5px] font-semibold">{n.title}</p>
                   <p className="text-[11px] text-muted">
-                    {n.kind === "completed" ? "Finished" : "Failed"} · {relativeTime(n.at)}
+                    {n.kind === "completed" ? "Finished" : n.kind === "mismatch" ? "Checksum doesn’t match" : "Failed"} · {relativeTime(n.at)}
                   </p>
                 </div>
               </button>

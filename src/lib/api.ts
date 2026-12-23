@@ -59,6 +59,7 @@ export const api = {
   add: (request: AddRequest) => invoke<DownloadRecord>("add_download", { request }),
   pause: (id: string) => invoke<void>("pause_download", { id }),
   resume: (id: string) => invoke<void>("resume_download", { id }),
+  enqueue: (ids: string[]) => invoke<number>("enqueue_downloads", { ids }),
   restart: (id: string) => invoke<void>("restart_download", { id }),
   cancel: (id: string) => invoke<void>("cancel_download", { id }),
   remove: (ids: string[]) => invoke<void>("remove_downloads", { ids }),

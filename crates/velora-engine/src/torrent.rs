@@ -215,6 +215,12 @@ impl TorrentHub {
     }
 }
 
+/// librqbit's form of a rate in bytes per second, where 0 means unlimited. Its limiter rejects single
+/// requests above one second's worth, and it asks for 16 KiB blocks.
+fn bps(rate: u64) -> Option<NonZeroU32> {
+    (rate > 0).then(|| NonZeroU32::new(rate.clamp(16 * 1024, u32::MAX as u64) as u32)).flatten()
+}
+
 /// Where a torrent's data goes: `(name shown in the list, folder handed to librqbit)`.
 ///
 /// Multi-file torrents get their own folder. A single file goes straight into the destination
@@ -322,10 +328,7 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
         output_folder: Some(output.to_string_lossy().into_owned()),
         // Needed to continue from files already on disk; the folder is Velora's own.
         overwrite: true,
-        ratelimits: LimitsConfig {
-            download_bps: rec.speed_limit.and_then(|l| NonZeroU32::new(l.min(u32::MAX as u64) as u32)),
-            upload_bps: None,
-        },
+        ratelimits: LimitsConfig { download_bps: bps(rec.speed_limit.unwrap_or(0)), upload_bps: None },
         ..Default::default()
     };
     let resp = cancellable(env, async {
@@ -341,11 +344,19 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
     env.live.set_single(true);
     env.live.set_total(Some(meta.total));
     let mut last = None::<u64>;
+    let mut applied = None::<u64>;
     let mut tick = tokio::time::interval(TICK);
     let outcome = loop {
         tokio::select! {
             _ = env.cancel.cancelled() => break Err(None),
             _ = tick.tick() => {}
+        }
+        // librqbit enforces the limit; it covers all torrents together, like the global setting does.
+        // It can change while downloading (settings, scheduled limit).
+        let global = env.global_limit.rate();
+        if applied != Some(global) {
+            session.ratelimits.set_download_bps(bps(global));
+            applied = Some(global);
         }
         let st = handle.stats();
         if let Some(e) = &st.error {
@@ -354,7 +365,9 @@ async fn run_inner(env: &TaskEnv, hub: &TorrentHub) -> Result<(), Option<ErrorIn
         let done = st.progress_bytes;
         // Pieces found on disk while checking aren't network traffic.
         if matches!(st.state, TorrentStatsState::Live) {
-            env.live.add_received(done.saturating_sub(last.unwrap_or(done)));
+            let received = done.saturating_sub(last.unwrap_or(done));
+            env.live.add_received(received);
+            env.global_limit.spend(received as usize);
         }
         last = Some(done);
         env.live.set_total(Some(st.total_bytes));
@@ -409,6 +422,14 @@ mod tests {
             total: files.iter().map(|(_, l)| l).sum(),
             bytes: Bytes::new(),
         }
+    }
+
+    #[test]
+    fn limits_translate() {
+        assert_eq!(bps(0), None);
+        assert_eq!(bps(1000).unwrap().get(), 16 * 1024);
+        assert_eq!(bps(2 * 1024 * 1024).unwrap().get(), 2 * 1024 * 1024);
+        assert_eq!(bps(u64::MAX).unwrap().get(), u32::MAX);
     }
 
     #[test]

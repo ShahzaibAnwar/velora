@@ -26,7 +26,7 @@ export interface AddPrefill {
 
 export interface Notice {
   id: string;
-  kind: "completed" | "failed";
+  kind: "completed" | "failed" | "mismatch";
   title: string;
   at: number;
   downloadId: string;
@@ -44,6 +44,10 @@ interface State {
   categoryFilter: string | null;
   search: string;
   selectedId: string | null;
+  /** Downloads picked for a bulk action. */
+  selection: ReadonlySet<string>;
+  /** The list on screen, in order; Shift+click and Ctrl+A work on it. */
+  visibleIds: string[];
   addOpen: boolean;
   addPrefill: AddPrefill | null;
   /** Links that arrived while the dialog was open; each gets its turn. */
@@ -60,6 +64,11 @@ interface State {
   setView: (v: View, categoryFilter?: string | null) => void;
   setSearch: (s: string) => void;
   select: (id: string | null) => void;
+  toggleSelected: (id: string) => void;
+  /** Select everything between the last picked download and `id`. */
+  selectRange: (id: string) => void;
+  setSelection: (ids: Iterable<string>) => void;
+  setVisible: (ids: string[]) => void;
   openAdd: (prefill?: AddPrefill | null) => void;
   closeAdd: () => void;
   markNoticesRead: () => void;
@@ -78,6 +87,8 @@ export const useStore = create<State>((set) => ({
   categoryFilter: null,
   search: "",
   selectedId: null,
+  selection: new Set(),
+  visibleIds: [],
   addOpen: false,
   addPrefill: null,
   addQueue: [],
@@ -107,7 +118,12 @@ export const useStore = create<State>((set) => ({
             delete downloads[id];
             delete progress[id];
           }
-          return { downloads, progress, selectedId: s.selectedId && e.ids.includes(s.selectedId) ? null : s.selectedId };
+          return {
+            downloads,
+            progress,
+            selectedId: s.selectedId && e.ids.includes(s.selectedId) ? null : s.selectedId,
+            selection: new Set([...s.selection].filter((id) => !e.ids.includes(id))),
+          };
         }
         case "progress": {
           const progress: Record<string, ProgressUpdate> = {};
@@ -115,11 +131,11 @@ export const useStore = create<State>((set) => ({
           return { progress, totalSpeed: e.totalSpeed };
         }
         case "completed": {
-          const notice: Notice = { id: `${e.record.id}-c`, kind: "completed", title: e.record.fileName, at: Date.now(), downloadId: e.record.id };
+          const notice: Notice = { id: `${e.record.id}-c`, kind: e.record.checksumState === "mismatch" ? "mismatch" : "completed", title: e.record.fileName, at: Date.now(), downloadId: e.record.id };
           return {
             notices: [notice, ...s.notices].slice(0, 30),
             unreadNotices: s.unreadNotices + 1,
-            justCompleted: { ...s.justCompleted, [e.record.id]: Date.now() },
+            justCompleted: e.record.checksumState === "mismatch" ? s.justCompleted : { ...s.justCompleted, [e.record.id]: Date.now() },
           };
         }
         case "failed": {
@@ -133,9 +149,29 @@ export const useStore = create<State>((set) => ({
 
   setStats: (stats) => set({ stats, queuePaused: stats.queuePaused }),
   setSettings: (settings) => set({ settings }),
-  setView: (view, categoryFilter = null) => set({ view, categoryFilter, selectedId: null }),
+  setView: (view, categoryFilter = null) => set({ view, categoryFilter, selectedId: null, selection: new Set() }),
   setSearch: (search) => set({ search }),
   select: (selectedId) => set({ selectedId }),
+  toggleSelected: (id) =>
+    set((s) => {
+      const selection = new Set(s.selection);
+      // A Set keeps insertion order, so the last entry is where a Shift+click starts.
+      if (!selection.delete(id)) selection.add(id);
+      return { selection };
+    }),
+  selectRange: (id) =>
+    set((s) => {
+      const from = s.visibleIds.indexOf([...s.selection].at(-1) ?? s.selectedId ?? id);
+      const to = s.visibleIds.indexOf(id);
+      if (from < 0 || to < 0) return { selection: new Set([...s.selection, id]) };
+      const range = s.visibleIds.slice(Math.min(from, to), Math.max(from, to) + 1);
+      // Keep the starting point last, so another Shift+click adjusts the same range.
+      const anchor = s.visibleIds[from];
+      return { selection: new Set([...s.selection, ...range].filter((x) => x !== anchor).concat(anchor)) };
+    }),
+  setSelection: (ids) => set({ selection: new Set(ids) }),
+  setVisible: (visibleIds) =>
+    set((s) => ({ visibleIds, selection: [...s.selection].every((id) => visibleIds.includes(id)) ? s.selection : new Set([...s.selection].filter((id) => visibleIds.includes(id))) })),
   openAdd: (prefill = null) =>
     set((s) => {
       if (!s.addOpen) return { addOpen: true, addPrefill: prefill };

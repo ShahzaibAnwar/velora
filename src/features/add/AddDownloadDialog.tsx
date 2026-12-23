@@ -88,6 +88,9 @@ export function AddDownloadDialog() {
   const target = chosen?.url ?? single;
   const targetReferrer = resolved ? resolved.pageUrl : referrer;
 
+  // Torrents verify every piece themselves, and a video merged on this PC has no published checksum.
+  const verifiedByEngine = Boolean(chosen?.format) || /^magnet:|\.torrent(\?|$)/i.test(single ?? "");
+
   // Reset when opened.
   useEffect(() => {
     if (!open) return;
@@ -234,7 +237,7 @@ export function AddDownloadDialog() {
     start: startMode(),
     connections,
     speedLimit: limit.trim() ? parseRate(limit) || null : null,
-    checksum: single ? checksum.trim() || null : null,
+    checksum: single && !verifiedByEngine ? checksum.trim() || null : null,
     referrer: single ? targetReferrer : referrer,
     mediaFormat: single ? (chosen?.format ?? null) : null,
     ...extra,
@@ -631,7 +634,7 @@ export function AddDownloadDialog() {
                         <Field label="Speed limit" hint={parseRate(limit) ? `= ${formatSpeed(parseRate(limit))}` : "Empty = unlimited. e.g. 2 MB"}>
                           <Input value={limit} onChange={(e) => setLimit(e.target.value)} placeholder="Unlimited" />
                         </Field>
-                        {single && (
+                        {single && !verifiedByEngine && (
                           <Field label="Expected SHA-256" hint="Checked after the download finishes.">
                             <Input value={checksum} onChange={(e) => setChecksum(e.target.value)} placeholder="Optional" className="font-mono text-[11.5px]" />
                           </Field>

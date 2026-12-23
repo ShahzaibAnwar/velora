@@ -2,7 +2,7 @@ import { create } from "zustand";
 
 import { api, toError } from "@/lib/api";
 import { toast } from "@/lib/toast";
-import type { Category, DownloadRecord, Priority } from "@/types/engine";
+import { isRunning, type Category, type DownloadRecord, type Priority } from "@/types/engine";
 
 /** Run an engine action and turn failures into a readable toast. */
 export async function attempt<T>(failTitle: string, fn: () => Promise<T>): Promise<T | undefined> {
@@ -37,14 +37,17 @@ export const actions = {
 
 interface ClearState {
   records: DownloadRecord[] | null;
-  ask: (records: DownloadRecord[]) => void;
+  /** Also move finished files to the Recycle Bin. */
+  files: boolean;
+  ask: (records: DownloadRecord[], files?: boolean) => void;
   close: () => void;
 }
 
 /** Confirmation for removing several entries at once; see `ClearDialog`. */
 export const useClearDialog = create<ClearState>((set) => ({
   records: null,
-  ask: (records) => set({ records }),
+  files: false,
+  ask: (records, files = false) => set({ records, files }),
   close: () => set({ records: null }),
 }));
 
@@ -60,6 +63,42 @@ export async function clearRecords(records: DownloadRecord[]) {
     partial ? "Partial data was deleted. Finished files were not touched." : "Files on disk were not touched.",
   );
 }
+
+const things = (n: number) => `${n} download${n === 1 ? "" : "s"}`;
+
+/** Run `fn` for each record and report once, however many there are. */
+async function forEach(records: DownloadRecord[], done: string, failed: string, fn: (r: DownloadRecord) => Promise<unknown>) {
+  let ok = 0;
+  let reason = "";
+  for (const r of records) {
+    try {
+      await fn(r);
+      ok++;
+    } catch (e) {
+      reason ||= `${r.fileName}: ${toError(e).message}`;
+    }
+  }
+  if (ok) toast.success(`${done} ${things(ok)}`);
+  if (reason) toast.error(`${failed} ${things(records.length - ok)}`, reason);
+}
+
+export const canPause = (r: DownloadRecord) => isRunning(r.status) || r.status === "queued" || r.status === "scheduled";
+export const canStart = (r: DownloadRecord) => ["paused", "scheduled", "failed", "cancelled"].includes(r.status);
+
+/** Actions on several downloads. Each applies to the ones it makes sense for. */
+export const bulk = {
+  pause: (records: DownloadRecord[]) => forEach(records.filter(canPause), "Paused", "Couldn't pause", (r) => api.pause(r.id)),
+  /** Through the queue, so fifty retries don't all start at once. */
+  start: async (records: DownloadRecord[]) => {
+    const n = await attempt("Couldn't start the downloads", () => api.enqueue(records.filter(canStart).map((r) => r.id)));
+    if (n) toast.success(`Queued ${things(n)}`, "They start as slots become free.");
+  },
+  move: (records: DownloadRecord[], c: Category) =>
+    forEach(records.filter((r) => !isRunning(r.status) && r.category !== c), "Moved", "Couldn't move", (r) => api.setCategory(r.id, c)),
+  /** Finished files go to the Recycle Bin; unfinished downloads are removed with their data. */
+  deleteFiles: (records: DownloadRecord[]) =>
+    forEach(records, "Deleted", "Couldn't delete", (r) => (r.status === "completed" ? api.deleteFile(r.id) : api.remove([r.id]))),
+};
 
 export type DialogKind = "rename" | "delete" | "limit" | "schedule" | "checksum" | "remove";
 

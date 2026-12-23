@@ -321,6 +321,11 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
           if (cmd === "restart_download") r.downloaded = 0;
         });
         return null;
+      case "enqueue_downloads": {
+        const ids = (a.ids as unknown as string[]).filter((i) => !["downloading", "completed", "queued"].includes(records.get(i)?.status ?? "completed"));
+        ids.forEach((i) => update(i, (r) => Object.assign(r, { status: "queued", error: null, scheduledAt: null })));
+        return ids.length;
+      }
       case "cancel_download":
         update(a.id, (r) => {
           r.status = "cancelled";
