@@ -6,7 +6,7 @@ All notable changes to Velora are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.1.0-alpha.4] — unreleased
+## [0.1.0-alpha.4] — 2026-12-23 (development pre-release)
 
 ### Added
 - Select several downloads (Ctrl or Shift click, Ctrl+A) to pause, resume, retry, move or remove them,
