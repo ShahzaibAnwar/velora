@@ -94,7 +94,7 @@ enabled) may warn about or block them.
 
 ## Build from source
 
-Requirements: Windows 10/11 x64, [Rust](https://rustup.rs) (stable, MSVC), Node.js 20+,
+Requirements: Windows 10/11 x64, [Rust](https://rustup.rs) 1.89 or newer (stable, MSVC), Node.js 20+,
 Visual Studio 2022 Build Tools with “Desktop development with C++”, and the WebView2 runtime
 (preinstalled on Windows 11).
 

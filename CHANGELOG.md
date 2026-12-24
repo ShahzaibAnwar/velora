@@ -6,6 +6,11 @@ All notable changes to Velora are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- Updated libraries with published advisories: serde_json (crafted JSON could crash the app), SQLite 3.54
+  or newer through rusqlite 0.44, url and cookie, plus replacements for withdrawn (yanked) versions.
+  Building from source now needs Rust 1.89.
+
 ## [0.1.0-alpha.4] — 2026-12-23 (development pre-release)
 
 ### Added
