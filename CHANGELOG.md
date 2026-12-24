@@ -6,6 +6,8 @@ All notable changes to Velora are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0-alpha.5] — 2026-12-24 (development pre-release)
+
 ### Security
 - Updated libraries with published advisories: serde_json (crafted JSON could crash the app), SQLite 3.54
   or newer through rusqlite 0.44, url and cookie, plus replacements for withdrawn (yanked) versions.
